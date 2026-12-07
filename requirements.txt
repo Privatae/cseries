@@ -94,8 +94,12 @@ python-multipart>=0.0.9
 
 # Per-user code search (brain/codesearch): the index lives in the Host's own
 # Postgres (code_chunks, migrations/v200); tree-sitter-language-pack drives the
-# AST chunker.
-tree-sitter-language-pack>=0.7.0
+# AST chunker. Below 2: 2.0.0 (2026-12-06) removed prefetch(), which the
+# image build bakes the parsers with (Dockerfile.linux), so every uncached
+# build failed; it also removed get_parser() (brain/codesearch/chunker.py)
+# and downloaded_languages() (scripts/test_codesearch_parsers_baked.py).
+# Lift the cap only with all three moved to the 2.x API.
+tree-sitter-language-pack>=0.7.0,<2
 
 # Context CONTENT-storage S3 backend: the pluggable context backend can
 # store an entity's context bytes as S3 objects (bucket + creds sealed in the

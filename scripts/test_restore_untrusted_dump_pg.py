@@ -95,11 +95,17 @@ def program(marker):
             f"EXECUTE 'COPY (SELECT 1) TO PROGRAM ''touch {IN_SERVER}/{marker}'''; END IF;")
 
 
+BACKUP_ONLY_AT = "2001-02-03 04:05:06+00"
+
+
 def craft(src):
     """The crafted source database: the kernel's schema and rows, plus each
     planted object. Returns the extension planted."""
-    # A row only the backup holds, so "the rows came back" needs the load.
-    sql(src, "INSERT INTO public.schema_migrations(version, name) VALUES (88888, 'v88888_invented')")
+    # A value only the backup holds, so "the rows came back" needs the load. (A
+    # row for a number this tree has no file for would not do: the restore
+    # drops it, server/host_restore.migration_ledger_fixes.)
+    first = sql(src, "SELECT min(version) FROM public.schema_migrations")
+    sql(src, f"UPDATE public.schema_migrations SET applied_at = '{BACKUP_ONLY_AT}' WHERE version = {int(first)}")
     sql(src, f"""
         CREATE FUNCTION public.planted_vol(int) RETURNS int VOLATILE LANGUAGE plpgsql AS $f$
             BEGIN {program('m_index')} RETURN $1; END $f$;
@@ -228,8 +234,9 @@ def main(server, src):
         diff = {k: (want_rows.get(k), got_rows.get(k)) for k in set(want_rows) | set(got_rows)
                 if want_rows.get(k) != got_rows.get(k)}
         check("every kernel table's rows came back, as many as the backup holds", not diff, diff)
-        check("  a row only the backup held is there",
-              val(rd, "SELECT name FROM public.schema_migrations WHERE version = 88888") == "v88888_invented")
+        check("  a value only the backup held is there",
+              val(rd, "SELECT count(*) FROM public.schema_migrations "
+                      f"WHERE applied_at = '{BACKUP_ONLY_AT}'") == "1")
         check("  the Host's own row is as it was",
               val(rd, "SELECT row_to_json(e)::text FROM public.entity_registry e ORDER BY id LIMIT 1")
               == want_reg)

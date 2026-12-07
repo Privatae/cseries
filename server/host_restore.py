@@ -3218,6 +3218,98 @@ def _load_rows(spool: Path, listing: str) -> dict:
     return {"gone": sorted(set(gone)), "columns": added, "checks": unmet}
 
 
+# The migrations this tree boots by (entrypoint.sh's loop: a file
+# v<NNN>_<name>.sql runs once, unless schema_migrations holds its number).
+MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
+_MIGRATION_STEM = re.compile(r"v(\d+)_([a-z0-9_]+)")
+
+
+def tree_migrations(directory: Path = MIGRATIONS_DIR) -> dict[int, str]:
+    """{version: file stem} of this tree's migrations."""
+    out: dict[int, str] = {}
+    for f in directory.glob("v*.sql"):
+        m = _MIGRATION_STEM.fullmatch(f.stem)
+        if m:
+            out[int(m.group(1))] = f.stem
+    return out
+
+
+def migration_ledger_fixes(recorded: list[tuple[int, str]],
+                           tree: dict[int, str]) -> tuple[list[int], list[tuple[int, str]]]:
+    """What a restored schema_migrations needs so this tree's boot runs what
+    the backup's database has not had: (versions to delete, (version, name)
+    rows to add).
+
+    The boot reads a version NUMBER as applied. A backup made by another line
+    of the Host's code (a Host moving here from another codebase) can record a
+    number this tree gives to a different file, and the boot would then skip
+    this tree's file for good. So:
+      - a recorded number this tree uses for a file of another name is not
+        this tree's migration: its row goes, and the boot runs this tree's;
+      - a recorded name this tree has under another number is the same
+        migration: it is recorded under this tree's number, and the row under
+        the old number goes;
+      - a row for a number this tree has no file for goes too. The restored
+        database's schema is this tree's (_build_own_schema), so no migration
+        outside this tree has been applied to it, and such a row would make
+        a later version's boot skip its own file of that number for good
+        (a newer backup's next migration, or another line's numbers above
+        this tree's last).
+    A backup of this tree's own line, up to this version, matches throughout
+    and changes nothing."""
+    by_name = {stem.split("_", 1)[1]: (v, stem) for v, stem in tree.items()}
+    have = dict(recorded)
+    drop: list[int] = []
+    add: list[tuple[int, str]] = []
+    for version, name in recorded:
+        if tree.get(version) == name:
+            continue
+        drop.append(version)
+        m = _MIGRATION_STEM.fullmatch(name or "")
+        same = by_name.get(m.group(2)) if m else None
+        if same and have.get(same[0]) != same[1] and same not in add:
+            add.append(same)
+    # A number that gets this tree's own row back is not dropped twice.
+    return sorted(set(drop)), sorted(add)
+
+
+def _reconcile_migration_ledger() -> Optional[str]:
+    """Apply migration_ledger_fixes to RESTORE_DB's schema_migrations, in one
+    transaction. Returns a line for the log, or None when nothing changed."""
+    # As one JSON value: a name is the backup's text and may hold a line
+    # break, which in a line per row would read as a row the table lacks.
+    r = _psql("SELECT coalesce(json_agg(json_build_array(version, name)), '[]') FROM schema_migrations",
+              db=RESTORE_DB)
+    if r.returncode != 0:
+        raise RestoreError("could not read the backup's migration record: " + _tail(r.stderr))
+    # The query always answers a JSON array ('[]' for none); an empty answer
+    # (a psql that returned no row) is no record to align either.
+    try:
+        recorded = [(int(v), str(n)) for v, n in json.loads(r.stdout.strip() or "[]")]
+    except (ValueError, TypeError) as e:
+        raise RestoreError(f"could not read the backup's migration record: {e}") from e
+    drop, add = migration_ledger_fixes(recorded, tree_migrations())
+    if not drop and not add:
+        return None
+    # Numbers are ints and names are this tree's own file stems
+    # (_MIGRATION_STEM), so nothing from the backup is spliced into the SQL.
+    sql = ["BEGIN"]
+    if drop:
+        sql.append("DELETE FROM schema_migrations WHERE version IN (%s)"
+                   % ", ".join(str(int(v)) for v in drop))
+    for version, name in add:
+        assert _MIGRATION_STEM.fullmatch(name)
+        sql.append("INSERT INTO schema_migrations(version, name) VALUES (%d, '%s') "
+                   "ON CONFLICT (version) DO UPDATE SET name = EXCLUDED.name" % (int(version), name))
+    sql.append("COMMIT")
+    w = _psql(*sql, db=RESTORE_DB)
+    if w.returncode != 0:
+        raise RestoreError("could not align the backup's migration record: " + _tail(w.stderr))
+    return (f"restore: migration record aligned to this version's numbering: "
+            f"{len(drop)} row(s) not this version's migration removed {drop}, "
+            f"{len(add)} recorded under this version's number {[v for v, _ in add]}")
+
+
 def _load_database(spool: Path) -> dict:
     """The checked dump into RESTORE_DB.
 
@@ -3243,6 +3335,9 @@ def _load_database(spool: Path) -> dict:
         raise RestoreError("could not read the backup's database listing: " + _tail(listed.stderr))
     _build_own_schema()
     rows = _load_rows(spool, listed.stdout)
+    aligned = _reconcile_migration_ledger()
+    if aligned:
+        log.warning(aligned)
     gone = rows["gone"]
     notes = []
     if gone:

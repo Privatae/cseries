@@ -1365,7 +1365,7 @@ def _threads_pool():
 
 
 async def _thread_id_from_body(body: dict, eid: int, request_id: str,
-                               *, require_open: bool = True) -> str | None:
+                               *, require_open: bool = True, follow: bool = False) -> str | None:
     """The `thread_id` a self-chat body names, normalised to a uuid string or
     None for the original conversation (absent, null, "original", or the
     client's historic "self").
@@ -1380,6 +1380,15 @@ async def _thread_id_from_body(body: dict, eid: int, request_id: str,
     raw = (body or {}).get("thread_id")
     if _ct.is_legacy(raw):
         return None
+    if follow and _ct._is_uuid(raw):
+        # A one-conversation send names only the topic the person was last
+        # in: a topic folded into another (the Host's pick of a topic made
+        # for one message, merged_into) answers with that one, and a topic
+        # deleted since names none, so the placement finds the person's topic
+        # itself (thread_pick.current_topic) instead of refusing the send.
+        raw = await _ct.live_thread_id(brain_service.get_pool(), eid, raw)
+        if raw is None:
+            return None
     # thread_exists_open, not get_thread: this runs on every send, and
     # get_thread's turn_count is a full count over the thread's rows that no
     # send has ever read.
@@ -1469,10 +1478,12 @@ async def circles_set_last_open(request: Request) -> dict:
 # before: one feed over every topic of the conversation (the original
 # conversation and every live thread, the root thread included), newest at
 # the bottom. Each row names its topic, so the page draws a one-line marker
-# where the topic changes. Which topic a message goes to is the Host's pick
-# (thread_pick.pick_topic), made on the send (`pick_topic: true`) or, while a
-# turn runs, through POST /topic first, so words for the running topic go
-# into that turn and words for another topic start their own turn at once.
+# where the topic changes. Which topic a message goes to is placed by the
+# rule every surface uses (thread_pick.place, through pick_topic), on the send
+# (`pick_topic: true`) or, while a turn runs, through POST /topic first, so
+# words for the running topic go into that turn and words for another topic
+# start their own turn at once. The Host corrects it in its turn
+# (pick_thread).
 
 _FEED_PAGE = 50
 
@@ -1599,20 +1610,25 @@ async def circles_work() -> dict:
         return {"threads": []}
 
 
-async def _topic_for(eid: int, current: str | None, text: str, known: bool = True):
-    """The Host's topic pick for a Circles message (thread_pick.pick_topic).
-    Never fails a send: anything that goes wrong leaves the message in the
-    topic the person was last in. A closed topic the message stays in is
-    opened again (the person wrote in it)."""
+async def _topic_for(eid: int, current: str | None, text: str, known: bool = True,
+                     infer: bool = True):
+    """The topic a Circles message goes to (thread_pick.pick_topic). Never
+    fails a send: anything that goes wrong leaves the message in the topic
+    the person was last in. A closed topic the message stays in is opened
+    again (the person wrote in it). `infer` False: with no topic named, the
+    server does not look for the one the person is in (a send whose words
+    are not the person's own)."""
     from server.connectors import thread_pick as _tp
     pool = brain_service.get_pool()
     try:
         landing = await _tp.pick_topic(pool, eid, text, current_thread_id=current,
-                                       current_known=known)
+                                       current_known=known, infer=infer)
     except Exception as e:  # noqa: BLE001 — the message stays where it was
         log.warning("circles topic pick failed (message stays): %s", e)
         landing = _tp.TopicLanding(thread_id=current, title="", failure=str(e)[:200])
-    if landing.thread_id and not landing.picked and not landing.root:
+    # A stay writes nothing (land_topic opens a closed topic it moves to):
+    # the topic stayed in is opened here.
+    if landing.thread_id and not landing.root and (not landing.picked or not landing.moved):
         try:
             await pool.execute(
                 "UPDATE circles_threads SET closed_at = NULL WHERE id = $1::uuid AND entity_id = $2"
@@ -1624,20 +1640,30 @@ async def _topic_for(eid: int, current: str | None, text: str, known: bool = Tru
 
 def _with_choice(frame: dict | None, landing) -> dict | None:
     """The turn's frame with the topics the Host may still move the message
-    to in its turn (runtime/thread_choice), when the placement left any."""
-    if not getattr(landing, "choice", None) or not landing.thread_id:
+    to in its turn (runtime/thread_choice), when the placement left any, and
+    why it went where it did (`basis`, for the frame's words). A message that
+    stayed in the person's topic carries the choice even with no other topic
+    to list: the Host can still give it a topic of its own
+    (thread_choice.Choice.offers_pick), else a person with one topic would
+    never get a second."""
+    stayed = (str(getattr(landing, "basis", "") or "") in ("stayed", "kept")
+              and not getattr(landing, "new", False))
+    if not landing.thread_id or getattr(landing, "root", False) \
+            or not (getattr(landing, "choice", None) or stayed):
         return frame
     from mastercode.runtime.thread_choice import frame_value
     return {**(frame or {}), "thread_choice": frame_value(
         surface="circles", candidates=list(landing.choice),
         landed={"kind": "thread", "ref": landing.thread_id,
-                "title": landing.title or "a new topic", "provisional": bool(landing.new)})}
+                "title": landing.title or "a new topic", "provisional": bool(landing.new),
+                "basis": str(getattr(landing, "basis", "") or "")})}
 
 
 def _topic_known(body: dict) -> bool:
     """Whether the page names a topic the person was in this visit: a blank
-    page after login names none, and its first message is then no
-    follow-on of anything (thread_pick.pick_topic current_known)."""
+    page after login names none, and the server then finds the topic the
+    person is in itself (thread_pick.current_topic, pick_topic
+    current_known)."""
     return str(body.get("thread_id") or "").strip() != ""
 
 
@@ -1646,8 +1672,7 @@ def _topic_json(landing) -> dict:
     # sends with no thread and the send route lands it (never "original").
     return {"thread_id": landing.thread_id, "title": landing.title,
             "new": landing.new, "moved": landing.moved, "marker": landing.marker,
-            "picked": landing.picked, "root": landing.root, "follow_on": landing.follow_on,
-            "related": list(landing.related)}
+            "picked": landing.picked, "root": landing.root, "related": list(landing.related)}
 
 
 @router.post("/topic", dependencies=_WRITE)
@@ -1664,7 +1689,8 @@ async def circles_topic(request: Request) -> dict:
     if not text:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "body: the message")
     eid = _entity_id() or 0
-    current = await _thread_id_from_body(body or {}, eid, str(uuid.uuid4()), require_open=False)
+    current = await _thread_id_from_body(body or {}, eid, str(uuid.uuid4()), require_open=False,
+                                         follow=True)
     return _topic_json(await _topic_for(eid, current, text, _topic_known(body or {})))
 
 
@@ -2550,8 +2576,8 @@ async def send_message(request: Request) -> dict:
 
         # WHICH THREAD THIS TURN BELONGS TO. `thread_id` rides the body the
         # same way the FRAME field does — one body, one parse, one forward.
-        # One conversation: `pick_topic` asks the Host which topic
-        # the message belongs to (thread_pick.pick_topic); the thread the body
+        # One conversation: `pick_topic` places the message by the rule
+        # every surface uses (thread_pick.pick_topic); the thread the body
         # names is only the topic the person was last in, so a closed one is
         # no refusal. `topic_picked`: the page asked first (POST /topic, a
         # turn was running) and names the topic it was given. Either way the
@@ -2561,7 +2587,7 @@ async def send_message(request: Request) -> dict:
         _one_conv = (carry_raw is None and not body.get("turn_type_id")
                      and (body.get("pick_topic") is True or body.get("topic_picked") is True))
         _thread_id = await _thread_id_from_body(body, eid, request_id,
-                                                require_open=not _one_conv)
+                                                require_open=not _one_conv, follow=_one_conv)
         _topic = None
         if _one_conv and body.get("pick_topic") is True:
             _topic = await _topic_for(eid, _thread_id, text, _topic_known(body))
@@ -2572,13 +2598,24 @@ async def send_message(request: Request) -> dict:
             try:
                 if _thread_id and await _is_root(brain_service.get_pool(), eid, _thread_id):
                     raise LookupError("the root thread reads no other topic")
+                # The topics POST /topic left for the Host's pick in its
+                # turn, kept on the marker of the topic it landed in. A
+                # placement that stayed wrote no marker: its offer is read
+                # again by the same rule (stay_offer).
+                _pool1 = brain_service.get_pool()
+                _pend = await _tp1.pending_placement(_pool1, eid, _thread_id)
+                if not _pend["basis"]:
+                    _pend = await _tp1.stay_offer(_pool1, eid, text, _thread_id)
+                from mastercode.runtime.thread_choice import _thread_title as _tc_title
                 _topic = _tp1.TopicLanding(
-                    thread_id=_thread_id, title="", picked=True,
-                    related=await _tp1.related_topics(brain_service.get_pool(), eid, text,
-                                                      thread_id=_thread_id),
-                    # The topics POST /topic left for the Host's pick in its
-                    # turn, kept on the new topic's marker.
-                    choice=tuple(await _tp1.pending_choice(brain_service.get_pool(), eid, _thread_id)))
+                    thread_id=_thread_id,
+                    title=(await _tc_title(_pool1, eid, "thread", _thread_id)) if _thread_id else "",
+                    picked=True,
+                    # A topic POST /topic made for this message, nobody has
+                    # written in since: the Host's pick folds it (provisional).
+                    new=_pend["basis"] in ("new", "unplaced"),
+                    related=await _tp1.related_topics(_pool1, eid, text, thread_id=_thread_id),
+                    choice=tuple(_pend["choice"]), basis=_pend["basis"])
             except Exception as _rel_err:  # noqa: BLE001 — the turn runs without them
                 log.warning("related topics not read (non-fatal): %s", _rel_err)
         if _topic is not None and not _topic.root:
@@ -2615,7 +2652,10 @@ async def send_message(request: Request) -> dict:
         # the person's own words (the carried quote is added below), else
         # starts a topic. x-landed-thread then names it and the page follows.
         if not _thread_id:
-            _topic = await _topic_for(eid, None, text, False)
+            # Not the page's own send of the person's words (those were
+            # placed above, the person's topic found when the page named
+            # none): nothing is assumed to continue.
+            _topic = await _topic_for(eid, None, text, False, infer=False)
             _thread_id = _topic.thread_id or await _ct.home_thread(
                 brain_service.get_pool(), eid, None, title=text)
             if _topic.picked and not _topic.root:

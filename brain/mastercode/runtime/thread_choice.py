@@ -1,14 +1,16 @@
 """runtime/thread_choice.py — which thread a message belongs to, chosen in the
 Host's own turn.
 
-Every surface first places a message in software (connectors/thread_pick):
-a reply to a mapped message, a mapped platform thread, a command, a short
-follow-on, or a CLEAR score-based match (thread_pick.clear_match) joins its
-thread with no model call. When none of those settles it, no separate model
-call decides. The message lands somewhere deterministic (a new topic in
-Circles; the chat's last thread, else a new one, for a messaging app; the page
-the person has open, from the Workbench Index), and the Host's own turn
-starts there with the candidate threads in its frame and one more tool:
+Every surface first places a message in software, with no model call: a
+reply to a mapped message, a mapped platform thread or a command goes where
+it points, and everything else by one rule (connectors/thread_pick.place): a
+CLEAR score-based match joins its place (in Circles it is listed first
+instead, and the message stays in the person's topic); otherwise the message
+stays where the person was (the Circles topic they are in, the chat's last
+thread, the page they have open); with nowhere to stay it starts a new one.
+Unless a match settled it, the Host's own turn starts there with the
+candidate threads in its frame (none, when the place it stayed in is the
+only one) and one more tool:
 
   pick_thread(thread="<id from the list>", reason="...")   continue that one
   pick_thread(new=true, title="...", reason="...")        a thread of its own
@@ -63,8 +65,8 @@ TOOL_SCHEMA = {
     "function": {
         "name": TOOL_NAME,
         "description": (
-            "Only in a turn whose frame lists threads this message may belong to: continue one of "
-            "them (thread = its id from the list) or start a thread of its own (new=true, title). "
+            "Only in a turn whose frame has a thread choice: continue a thread it lists (thread = "
+            "its id from the list) or start a thread of its own (new=true, title). "
             "Call it before anything else; the exchange is filed there when the turn ends. "
             "With no call the message stays where it landed."),
         "parameters": {
@@ -100,6 +102,19 @@ class Choice:
     def keys(self) -> set:
         return {str(c.get("key")) for c in self.candidates}
 
+    def offers_pick(self) -> bool:
+        """Whether the turn has pick_thread: a list to pick from, or, with
+        none, a message that stayed in a place the person was already in
+        ('stayed', 'kept'), which the Host may still give a place of its own
+        (new=true). Without it a person whose only topic is the one they are
+        in could never get a second one: every message stays. Not on the
+        Index (pick refuses new there) and not for a new place made for the
+        message (it already is one of its own)."""
+        if self.candidates:
+            return True
+        return (self.surface != "index" and not self.landed.get("provisional")
+                and str(self.landed.get("basis") or "") in ("stayed", "kept"))
+
 
 def frame_value(*, surface: str, landed: dict, candidates: list, platform: str = "") -> dict:
     """What a surface puts in the turn's frame under FRAME_KEY (read back by
@@ -134,15 +149,57 @@ def _clip(s: Any, n: int) -> str:
     return t if len(t) <= n else t[: n - 1] + "…"
 
 
+# How each surface names its places in the frame's words: (a place, where the
+# person was last, there being none). Every sentence render_block builds from
+# these is true on that surface.
+_PLACE_WORDS = {
+    "circles": ("topic", "the topic the person was last in", "the person had no topic to continue"),
+    "connector": ("thread", "the thread this chat used last", "this chat had no open thread to continue"),
+    "index": ("page", "the page the person has open", "no page was open"),
+}
+
+# Why a message went where it did (connectors/thread_pick.Decision.basis, and
+# Circles' own 'unplaced'), as the frame says it.
+_BASIS_WORDS = {
+    "stayed": "this message stayed in {where}, {current}: nothing matched another {noun} clearly, so it "
+              "continues that conversation.",
+    # A surface that stays (thread_pick.Surface.stays, Circles): the message
+    # stays in the person's topic although another matched it clearly, and
+    # that one is listed first (thread_pick.decide).
+    "kept": "this message stayed in {where}, {current}: a message stays in the conversation the person is "
+            "in. The first {noun} listed matched it clearly; if the message continues that one rather than "
+            "this conversation, move it there.",
+    "joined": "this message went to {where}, which matched it clearly, away from {current}{listed}.",
+    "matched": "this message went to {where}, which matched it clearly.",
+    "new": "this message landed in {where} (a new {noun} made for it): {none}, and nothing matched it "
+           "clearly.",
+    "unplaced": "this message landed in {where} (a new {noun} made for it): it was sent naming no {noun}, "
+                "so none was continued, and nothing matched it clearly.",
+}
+
+
 def render_block(choice: Choice) -> str:
-    """The frame's lines for the choice: where the message landed and the
-    threads it may continue, each with its id, title, last activity and last
-    exchange."""
-    where = choice.landed.get("title") or "a new thread"
-    head = (f"Thread choice: this message landed in {where!r}"
-            + (" (a new thread made for it)" if choice.landed.get("provisional") else "")
-            + ", because nothing matched it clearly.")
+    """The frame's lines for the choice: where the message landed and why
+    (the placement's `basis`), and the threads it may continue, each with its
+    id, title, last activity and last exchange."""
+    noun, current, none = _PLACE_WORDS.get(choice.surface, _PLACE_WORDS["connector"])
+    where = repr(choice.landed.get("title") or f"a new {noun}")
+    basis = str(choice.landed.get("basis") or "")
+    listed = " (listed, marked current)" if any(c.get("current") for c in choice.candidates) else ""
+    if basis in _BASIS_WORDS:
+        head = "Thread choice: " + _BASIS_WORDS[basis].format(where=where, noun=noun, current=current,
+                                                             none=none, listed=listed)
+    else:
+        head = (f"Thread choice: this message landed in {where}"
+                + (f" (a new {noun} made for it)" if choice.landed.get("provisional") else "")
+                + ", because nothing matched it clearly.")
     if not choice.candidates:
+        if choice.offers_pick():
+            # It stayed in a conversation with a history of its own: a title
+            # would rename that conversation, so a new subject is a pick.
+            return head + (f" If it is a subject of its own rather than this conversation, call "
+                           f"pick_thread(new=true, title=..., reason=...) before anything else to give "
+                           f"it a {noun} of its own. With no call it stays where it landed.")
         return head + " If it is a thread of its own, name it with close_turn's title."
     if choice.surface == "index":
         # From the Workbench the message is on a page already: the Host moves
@@ -158,6 +215,8 @@ def render_block(choice: Choice) -> str:
         bits = [f"[{c['key']}] {_clip(c.get('title'), 120) or 'untitled'}"]
         if c.get("last_activity"):
             bits.append(f"last active {str(c['last_activity'])[:10]}")
+        if c.get("current"):
+            bits.append(f"{current} (current)")
         lines.append("- " + ", ".join(bits))
         if c.get("last_user"):
             lines.append(f"    person: {_clip(c['last_user'], 280)}")
@@ -577,7 +636,8 @@ async def _move(pool, entity_id: int, choice: Choice, *, src: dict, user_row_tas
                 verb = "started this thread" if picked.get("new") else "picked this thread"
                 await _marker(conn, entity_id, dst, f"{where} message, {verb}" + (f": {why}" if why else "."),
                               source_kind=_marker_kind(choice.surface), session=f"pick:{choice.surface}")
-                if choice.landed.get("provisional") and src.get("kind") == "thread":
+                if (choice.landed.get("provisional") and src.get("kind") == "thread"
+                        and not await _holds_other_words(conn, entity_id, src)):
                     await _fold(conn, entity_id, src, dst, ids)
                 else:
                     await _carry_learned(conn, entity_id, ids, src, dst)
@@ -597,6 +657,22 @@ async def _move(pool, entity_id: int, choice: Choice, *, src: dict, user_row_tas
         log.warning("thread choice: the exchange could not be moved (it stays): %s", e)
         return {"moved": False}
     return out
+
+
+async def _holds_other_words(conn, entity_id: int, src: dict) -> bool:
+    """Whether thread `src` still holds a message of the person's, the rows
+    being moved already re-tagged in this transaction. A topic made for one
+    message may have taken another before the move: a second send that asked
+    for its topic while the first one's row was not yet written reads the
+    topic as made for it too (routes/circles.py, pending_placement). Folding
+    it then would carry the other exchange away and delete its topic, so it
+    is left standing with a marker, like any place with a history."""
+    return bool(await conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM entity_memory WHERE entity_id = $1 AND memory_type = 'turn'"
+        "   AND status = 'active' AND metadata->>'role' = 'user'"
+        "   AND metadata->'source_context'->>'kind' = 'thread'"
+        "   AND metadata->'source_context'->>'ref' = $2)",
+        entity_id, str(src.get("ref") or "")))
 
 
 async def _carry_learned(conn, entity_id: int, moved_ids: list[int], src: dict, dst: dict) -> None:

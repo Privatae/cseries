@@ -3,12 +3,13 @@
 is unclear, chosen by the Host in its own turn (runtime/thread_choice.py,
 server/connectors/thread_pick.py), against a real kernel schema.
 
-  C. Circles: a clear score-based match joins its topic with no model call
-     and offers nothing; an unclear message starts an untitled topic of its
-     own and carries the topics it may continue (the one the person was just
-     in when the message opens like a reply), kept on the new topic's marker
-     for a send that asked first (pending_choice); with nothing to offer it
-     carries none;
+  C. Circles: a clear score-based match elsewhere keeps the message in the
+     person's topic with no model call and offers the match first; an
+     unclear message stays in the topic the
+     person is in and offers the others (read again for a send that asked
+     first, stay_offer); with nowhere to stay it starts an untitled topic of
+     its own and carries the topics it may continue, kept on the new topic's
+     marker for a send that asked first (pending_choice);
   M. the Host picks another topic in its turn: the person's message moves
      there with every row the new topic held (a rule taught in the message),
      its markers go, a marker in the chosen topic says it was picked and why,
@@ -90,22 +91,37 @@ async def run(pool):
     n_threads = await pool.fetchval("SELECT count(*) FROM circles_threads WHERE deleted_at IS NULL")
     land = await tp.pick_topic(pool, E, "how often should the orchids be watered in winter",
                                current_thread_id=C)
-    check("C a clear match joins its topic, nothing offered, no topic made",
-          land.thread_id == X and not land.new and not land.choice
+    # Circles stays (thread_pick.Surface.stays): a clear match elsewhere is
+    # offered first for the Host's pick, never joined.
+    check("C a clear match elsewhere keeps it in the person's topic, no topic made, the match offered first",
+          land.thread_id == C and not land.new and land.basis == "kept" and not land.marker
+          and [c["ref"] for c in land.choice] == [X]
           and await pool.fetchval("SELECT count(*) FROM circles_threads WHERE deleted_at IS NULL") == n_threads,
           land)
-    land = await tp.pick_topic(pool, E, "ok and also the cabinets for that", current_thread_id=C)
+    stay = await tp.pick_topic(pool, E, "ok and also the cabinets for that", current_thread_id=C)
+    check("C an unclear message stays in the topic the person is in, no topic made",
+          stay.thread_id == C and not stay.new and not stay.marker and stay.basis == "stayed"
+          and await pool.fetchval("SELECT count(*) FROM circles_threads WHERE deleted_at IS NULL") == n_threads,
+          stay)
+    check("C ...and offers the other topics for the Host's pick", [c["ref"] for c in stay.choice] == [X],
+          stay.choice)
+    check("C a stay writes no marker: a send that asked first reads its offer again (stay_offer)",
+          (await tp.pending_placement(pool, E, C))["basis"] == ""
+          and [c["ref"] for c in (await tp.stay_offer(pool, E, "ok and also the cabinets for that", C))["choice"]]
+          == [X])
+    # With nowhere to stay (a send whose topic is not looked for), it starts
+    # an untitled topic of its own, and the offer rides on its marker.
+    land = await tp.pick_topic(pool, E, "ok and also the cabinets for that", current_thread_id=None,
+                               current_known=False, infer=False)
     P = land.thread_id
-    check("C an unclear message that opens like a reply starts an untitled topic of its own",
-          land.new and P not in (C, X) and land.title in ("", None)
+    check("C with nowhere to stay it starts an untitled topic of its own",
+          land.new and P not in (C, X) and land.title in ("", None) and land.basis == "unplaced"
           and await pool.fetchval("SELECT title FROM circles_threads WHERE id = $1::uuid", P) is None, land)
-    check("C ...and offers the topic the person was just in",
-          [c["ref"] for c in land.choice] == [C], land.choice)
+    check("C ...and offers every other topic", sorted(c["ref"] for c in land.choice) == sorted([C, X]),
+          land.choice)
     check("C the offer is kept on the new topic's marker for a send that asked first",
-          [c["ref"] for c in await tp.pending_choice(pool, E, P)] == [C])
-    alone = await tp.pick_topic(pool, E, "plan a weekend in the mountains", current_thread_id=None,
-                                current_known=False)
-    check("C with nothing to offer it starts a topic and carries no choice", alone.new and not alone.choice, alone)
+          [c["ref"] for c in await tp.pending_choice(pool, E, P)] == [c["ref"] for c in land.choice]
+          and (await tp.pending_placement(pool, E, P))["basis"] == "unplaced")
 
     print("M. the Host's pick moves it, and folds the new topic")
     Ps = ct.descriptor_for(P)

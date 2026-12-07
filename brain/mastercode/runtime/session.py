@@ -4170,7 +4170,7 @@ class EntityRuntime:
                 # which thread this message belongs to. Answered here, by the
                 # turn itself: it reads the frame's own list and moves nothing
                 # until the turn ends.
-                if func_name == "pick_thread" and _choice is not None and _choice.candidates:
+                if func_name == "pick_thread" and _choice is not None and _choice.offers_pick():
                     _pt_res = await _tchoice.pick(self.pool, sess, func_args, _choice,
                                                   user_message=user_message)
                     tool_actions.append({"tool": func_name, "args": func_args,
@@ -7174,8 +7174,10 @@ class EntityRuntime:
                         await log_injected_block(self, sess, "own_skills", _own_skills_block)
                     except Exception as _osl_err:  # noqa: BLE001
                         log.debug("own skills provenance log failed (non-fatal): %s", _osl_err)
-            if _choice is not None and _choice.candidates:
-                # The thread choice's one tool, on this turn only.
+            if _choice is not None and _choice.offers_pick():
+                # The thread choice's one tool, on this turn only: with a list,
+                # or with none for a message that stayed where the person was
+                # (Choice.offers_pick), so it can still get a place of its own.
                 tools = list(tools) + [_tchoice.TOOL_SCHEMA]
             _tools_first_call_count = len(tools)
             _tools_first_call_sha = _bytes_sha(tools)

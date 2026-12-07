@@ -108,8 +108,15 @@ async def _scores_clear(pool, eid, message, pages=None):
 tp.topic_scores = _scores_clear
 calls["land"].clear()
 pl = asyncio.run(_place("the Q3 plan draft", ("thread", B)))
-check("P a clear match joins its thread, nothing offered", pl.kind == "thread" and pl.ref == A
-      and not pl.choice and not calls["land"], pl)
+check("P a clear match joins its thread; the chat's last thread is listed first, marked current",
+      pl.kind == "thread" and pl.ref == A and pl.basis == "joined" and not calls["land"]
+      and [c["ref"] for c in pl.choice] == [B, "12"] and pl.choice[0].get("current") is True, pl)
+pl = asyncio.run(_place("the Q3 plan draft", ("thread", A)))
+check("P a clear match for the chat's last thread settles it, nothing offered",
+      pl.ref == A and pl.basis == "matched" and not pl.choice, pl)
+pl = asyncio.run(_place("the Q3 plan draft", None))
+check("P a clear match with no last thread settles it, nothing offered",
+      pl.ref == A and pl.basis == "matched" and not pl.choice and not calls["land"], pl)
 
 
 async def _topic_close(pool, eid, message, pages=None):
@@ -128,8 +135,9 @@ async def _page_clear(pool, eid, message, pages=None):
     return [("project:12", 0.9)]
 tp.page_scores = _page_clear
 pl = asyncio.run(_place("garden website", ("thread", A)))
-check("P a page that clearly leads (0.9 over 0.65) is joined, nothing offered",
-      pl.kind == "project" and pl.ref == "12" and not pl.choice, pl)
+check("P a page that clearly leads (0.9 over 0.65) is joined; the thread it left is listed, marked current",
+      pl.kind == "project" and pl.ref == "12" and pl.basis == "joined"
+      and [c["ref"] for c in pl.choice][:1] == [A] and pl.choice[0].get("current") is True, pl)
 
 # ── F: the frame ─────────────────────────────────────────────────────────────
 fv = tc.frame_value(surface="connector", platform="telegram",

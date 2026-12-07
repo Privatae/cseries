@@ -14,15 +14,16 @@ types something they remember, or simply their message.
        /search: registered there before /{project_id}, and in the area the
        Host's project tools cover, as /search is.
   POST /api/workbench/index/send    Enter in "send" mode: the message is
-       placed in software, with no model call. A page among the ones this
-       search ranks first whose conversation clearly matches the message
-       (connectors/thread_pick.page_scores, clear_match) takes it, an
+       placed by the rule Circles and the messaging apps use too
+       (connectors/thread_pick.place_index), with no model call. A page among
+       the ones this search ranks first whose conversation clearly matches
+       the message (thread_pick.page_scores, clear_match) takes it, an
        archived one restored; otherwise the page the person has open takes
-       it, and the Host's own turn may move the exchange to one of those
-       pages (runtime/thread_choice). The placement is written on the page,
-       and the person's turn starts there through the call POST
-       /api/brain/messages makes. With no clear match and no page open
-       nothing starts, and the pages go back so the person can say which.
+       it; with none open, a new page named from the message. The Host's own
+       turn may move the exchange to one of those pages
+       (runtime/thread_choice). The placement is written on the page, and
+       the person's turn starts there through the call POST
+       /api/brain/messages makes.
        The person's own message: walled from the Host
        (runtime/kernel_ops._WALLED_PATHS).
 
@@ -588,6 +589,15 @@ async def pick_pages(pool, entity_id: int, message: str) -> list[int]:
     return pages
 
 
+# What the Index's marker says the placement was (thread_pick.Decision.basis).
+_INDEX_REASONS = {
+    "matched": "the conversation on this page matches the message clearly",
+    "joined": "the conversation on this page matches the message clearly",
+    "stayed": "no page matched clearly, so it went to the open page",
+    "new": "no page matched clearly and no page was open, so it started a page of its own",
+}
+
+
 async def index_send_service(pool, entity_id: int, text, *, current_project_id=None,
                              app_id: Optional[str] = None, app_permissions: Optional[list] = None,
                              call_model=None, route: Optional[dict] = None,
@@ -598,15 +608,17 @@ async def index_send_service(pool, entity_id: int, text, *, current_project_id=N
     0. The person's words with their secret shapes cut
        (secret_cut.redact_words): the search, the pick and the turn all read
        them so.
-    1. The page, placed in software over the first INDEX_PICK_K pages of
-       this Index's own search for the message, open or archived, filled up
-       to INDEX_PICK_K with the most recently active open pages when the
-       search found fewer (pick_pages), and the open page: a clear match
+    1. The page, placed by the rule every surface uses
+       (thread_pick.place_index) over the first INDEX_PICK_K pages of this
+       Index's own search for the message, open or archived, filled up to
+       INDEX_PICK_K with the most recently active open pages when the search
+       found fewer (pick_pages), and the open page: a clear match
        (thread_pick.page_scores, clear_match) takes it; else the open page
-       does, with the others in the turn's frame for the Host's own pick
-       (runtime/thread_choice); with neither nothing starts: 200 {state:
-       ask, failure, candidates}. `call_model` and `route` are accepted and
-       unused: no model call places a message.
+       does; with none open, a new page named from the message. The other
+       pages go in the turn's frame for the Host's own pick
+       (runtime/thread_choice). A page gone meanwhile starts nothing: 200
+       {state: ask, failure, candidates}. `call_model` and `route` are
+       accepted and unused: no model call places a message.
     2. The pick lands in one transaction (thread_pick.land_index_pick): an
        archived page is restored (status active, the Workbench's own restore,
        update_project_service), a "new" pick is a project inserted as POST
@@ -632,39 +644,23 @@ async def index_send_service(pool, entity_id: int, text, *, current_project_id=N
     current = None
     if current_project_id is not None:
         current = ("project", str(int(current_project_id)))
-    # Placed in software, never by a separate model call: a clear match
-    # among what the Index ranks first for the same words (thread_pick.
-    # page_scores, clear_match) goes there; otherwise the page the person has
-    # open takes the message, and the Host's own turn may move it to one of
-    # those pages (runtime/thread_choice); with no page open the person is
-    # asked which, from the same pages.
+    # Placed by the rule every surface uses (thread_pick.place_index), never
+    # by a separate model call: a clear match among the pages the Index ranks
+    # first for the same words takes it; otherwise the page the person has
+    # open; with none open, a new page named from the message. The Host's own
+    # turn may move it to one of the pages its frame lists (archived ones are
+    # not listed: a move in the turn restores none; runtime/thread_choice).
     pages = await pick_pages(pool, entity_id, message)
-    shown = await tp.list_index_candidates(pool, entity_id, pages, budget_tokens=tp.CHOICE_BUDGET_TOKENS,
-                                           current=current)
-    keys = {c.key for c in shown}
-    join = tp.clear_match(await tp.page_scores(pool, entity_id, message, [int(c.ref) for c in shown]), keys)
-    choice = None
-    if join:
-        c = next(c for c in shown if c.key == join)
-        pick = tp.Pick(ok=True, kind="project", ref=c.ref, title=c.title,
-                       reason="the conversation on this page matches the message clearly")
-    elif current is not None and current[0] == "project":
-        c = next((c for c in shown if c.key == f"project:{current[1]}"), None)
-        if c is None:
-            return 200, await _ask(pool, entity_id, "the open page is not one of your pages", shown, pages, current)
-        pick = tp.Pick(ok=True, kind="project", ref=c.ref, title=c.title,
-                       reason="no page matched clearly, so it went to the open page")
-        # An archived page is not offered: a move in the turn does not
-        # restore one (only a clear match here does).
-        others = [x for x in shown if x.key != c.key and not x.archived]
-        if others:
-            from mastercode.runtime.thread_choice import frame_value
-            choice = frame_value(surface="index", candidates=tp.candidate_dicts(others),
-                                 landed={"kind": "project", "ref": c.ref, "title": c.title,
-                                         "provisional": False})
+    cur_key = f"project:{current[1]}" if current is not None else None
+    got = await tp.place_index(pool, entity_id, message, pages, current=cur_key)
+    d = got.decision
+    if d.key is not None:
+        s_ = got.places[d.key]
+        pick = tp.Pick(ok=True, kind="project", ref=s_[1], title=s_[2], reason=_INDEX_REASONS[d.basis])
     else:
-        return 200, await _ask(pool, entity_id, "no page matched clearly and no page is open", shown,
-                               pages, current)
+        first = message.strip().splitlines()[0] if message.strip() else ""
+        pick = tp.Pick(ok=True, kind="project", new=True, title=tp._clip(first, 60) or "New page",
+                       reason=_INDEX_REASONS["new"])
 
     async def new_project(conn, title: str):
         return await conn.fetchrow(P.NEW_PROJECT_SQL, entity_id, title, "")
@@ -679,13 +675,13 @@ async def index_send_service(pool, entity_id: int, text, *, current_project_id=N
         landing = await tp.land_index_pick(pool, entity_id, pick, new_project=new_project, restore=restore,
                                            request_id=request_id, digest=digest)
     except tp.PickGone as e:
-        return 200, await _ask(pool, entity_id, str(e), shown, pages, current)
+        return 200, await _ask(pool, entity_id, str(e), [], pages, current)
     except P.ProjectsError as e:
         if e.status == 409:
             return 409, {"state": "restore_refused", "project_id": int(pick.ref),
                          "project_name": pick.title, "reason": e.detail,
                          "pick_reason": pick.reason}
-        return 200, await _ask(pool, entity_id, e.detail, shown, pages, current)
+        return 200, await _ask(pool, entity_id, e.detail, [], pages, current)
     restored = landing.restored
     pid = int(landing.ref)
     if landing.new:
@@ -700,6 +696,12 @@ async def index_send_service(pool, entity_id: int, text, *, current_project_id=N
     marker = tp.index_marker_text(pick)
     out = {"project_id": pid, "project_name": landing.title, "restored": restored,
            "created": landing.new, "marker": marker, "reason": pick.reason}
+    choice = None
+    if got.choice:
+        from mastercode.runtime.thread_choice import frame_value
+        choice = frame_value(surface="index", candidates=got.choice,
+                             landed={"kind": "project", "ref": str(pid), "title": landing.title,
+                                     "provisional": bool(landing.new), "basis": d.basis})
     meta, error = await start_page_turn(entity_id, pid, message, app_id=app_id,
                                         app_permissions=app_permissions, client_id=request_id,
                                         frame={"thread_choice": choice} if choice else None)

@@ -3,21 +3,24 @@ its own turn when that is unclear.
 
 A message that points at a thread (a reply to a mapped message, a mapped
 native thread, a command) is routed by the connector route in software. Every
-other message comes here, and no model is called here:
+other message comes here, and Circles, the messaging apps and the
+Workbench's Index place it by one rule (place, decide; see "One placement for
+every surface" below), with no model call:
 
   - a CLEAR score-based match joins its thread (topic_scores / page_scores,
     then clear_match: a score of at least JOIN_SCORE and a lead of at least
-    JOIN_MARGIN over the runner-up);
-  - otherwise the message lands somewhere deterministic and the Host's own
-    turn gets the candidate threads in its frame, with one tool to move the
-    exchange to one of them or to a thread of its own
-    (runtime/thread_choice.py, pick_thread). A messaging app's message lands
-    in the thread the chat used last (a new thread for a chat the map has
-    never seen); a message typed in the Workbench's Index lands on the page
-    the person has open; a Circles message starts a topic of its own.
+    JOIN_MARGIN over the runner-up), except in Circles, where the message
+    stays in the topic the person is in and the match is listed first for
+    the Host's pick (Surface.stays);
+  - otherwise the message stays where the person is: the Circles topic they
+    are in, the thread the chat used last, the page they have open;
+  - with nowhere to stay, it starts a new topic, thread or page.
+Unless a match settled it, the Host's own turn gets the candidate threads in
+its frame, with one tool to move the exchange to one of them or to a thread of
+its own (runtime/thread_choice.py, pick_thread).
 
-The pick is visible: the landing writes a marker in the thread it lands in,
-and the Host's move writes another where it moved the exchange, the way adopt
+The pick is visible: a landing that changes the thread writes a marker in the
+thread it lands in (a Circles message that stays in its topic writes none), and the Host's move writes another where it moved the exchange, the way adopt
 and split leave a line where they moved a conversation.
 
 This module once asked the Host which thread in one short call on its chat
@@ -698,71 +701,86 @@ async def mark_index_ids_reattached(pool, entity_id: int, request_ids) -> None:
                 await mark_index_send_reattached(pool, r["id"])
 
 
-# ── Circles: one conversation ────────────────────────────────────────────────
+# ── One placement for every surface ──────────────────────────────────────────
 #
-# Circles is one conversation. The person never opens, names or switches a
-# thread: every message is placed by the same rules the connectors and the
-# Index use, and the TOPIC it belongs to is a clear match or the Host's own
-# pick in its turn. A topic is an ordinary Circles thread (a circles_threads
-# row), so history, recall, turn locks and Clear all keep working per topic,
-# and two topics run their turns at the same time (turn_registry: one running
-# turn per thread key).
+# Circles, the messaging apps and the Workbench's Index place a message by one
+# rule (decide, through place), with no model call:
+#   1. A clear match (clear_match over the surface's places: at least
+#      JOIN_SCORE, and JOIN_MARGIN over every other place, the one the person
+#      was last in included, so a match elsewhere must beat that place's own
+#      score) joins its place — except on a surface that `stays` (Circles):
+#      there the message stays in the topic the person is in ('kept'), and
+#      the match is listed first for the Host's pick, the frame saying it
+#      matched clearly. With no topic to stay in (a send whose topic is not
+#      looked for) a clear match still joins there.
+#   2. Otherwise the message stays where the person was last on the surface,
+#      however short or long it is, and whether or not that place has a
+#      title yet.
+#   3. With nowhere to stay, it starts a new place.
+#   4. Unless a match settled it (the place the person was in, or no place to
+#      leave), the turn's frame lists the candidates for the Host's pick
+#      (runtime/thread_choice): the places that scored first, then the most
+#      recently active, at most CHOICE_MAX: first the place a match took the
+#      message away from ('joined'), or the match it was kept from ('kept').
+# A wrong stay costs one pick_thread call in the Host's turn; a wrong switch
+# costs the turn its whole conversation. Short follow-ups ("can you check",
+# "all good now") carry no subject of their own for the search to score, so
+# they stay where the person is, and no empty topic is made for them.
 #
-# The placement is CONSERVATIVE. A topic's history is what the turn reads, so
-# joining the wrong one puts an unrelated conversation in front of the model.
-# So, in this order, with no model call:
-#   1. A message sent to the root thread stays there (runtime/root_turn). The
-#      root thread is never offered either.
-#   2. A bare reply ("yes", "do that", "ok go ahead") stays on the topic the
-#      person was just in (is_short_reply).
-#   3. The search scores every topic for the message (topic_scores) and a
-#      topic is JOINED on a clear match: a score of at least JOIN_SCORE and a
-#      lead of at least JOIN_MARGIN over the runner-up (clear_match).
-#   4. Otherwise the message starts a topic of its own, untitled until the
-#      Host names it (close_turn's title), and the topics it may still
-#      continue go to the turn's frame as a thread choice
-#      (runtime/thread_choice): the topic the person was just in when the
-#      message opens like a reply to it (is_follow_on), and every topic that
-#      scored at least JOIN_SCORE without a clear lead. The Host moves the
-#      exchange to one of them with pick_thread, in its turn, or leaves it.
-# The other topics the search found go to the turn's frame as one-line
-# pointers (title and date, related_topics) that recall can open. Their turns
-# are never put in the history. The marker says which way the placement went
-# ("continuing: <topic>, <date>" or "new topic"), so a wrong one is visible in
-# the feed.
+# Two inputs differ by surface: whether a clear match may take the message
+# away from where the person was (Surface.stays: not on Circles, step 1), and
+# where the person was last (`current`):
+#   Circles     the topic the page names, followed to where its conversation
+#               went (a fold's merged_into, a move's marker: _followed); else
+#               the topic of the person's newest message in the feed
+#               (current_topic), however long ago;
+#   messaging   the thread the chat's map says it used last
+#               (message_map.current_scope);
+#   Index       the page the person has open.
+# What else differs is where things live (the Surface each passes), never the
+# rule:
+#   - Circles' places are its topics: the feed shows topics, never a
+#     Workbench page (topic_scores reads no project's rows). A closed topic is
+#     still a place, since the feed still shows it, and a message that lands
+#     in one opens it again. A new place is an untitled topic the Host names.
+#   - The root thread is no place on any surface (_scopes, _topic_thread_sql
+#     leave it out). A Circles page in it stays there, the one exception:
+#     nothing is ever placed into it (runtime/root_turn).
+#   - A messaging app's places are the open threads and the Workbench pages
+#     with a conversation (_scopes); a closed thread is none (a closed or
+#     deleted thread is never a landing place). A new place is a thread named
+#     from the message's first line.
+#   - The Index's places are the pages its own search ranks first and the
+#     open page, open or archived (pick_pages: at most INDEX_PICK_K, so the
+#     work is the same at 50 pages or 500); a landing on an archived page
+#     restores it, and the Host's list leaves archived pages out, since a move
+#     at the turn's end restores none. A new place is a new page named from
+#     the message, never a Circles topic.
+# The marker a landing writes is each surface's own furniture too: Circles
+# marks a change of topic (land_topic), a messaging app a thread made for the
+# message (land_pick), the Index every landing (land_index_pick: its request
+# id rides on it).
 
 TOPIC_RELATED_MAX = 5
-_TOPIC_NEW_TITLE = "New topic"
 
-# How a topic is scored for a message (topic_scores): the best of its turn
-# rows among the search's hits (memory_retrieval.recall_memories over turn
-# rows, the search `recall` and the pre-fire use). A row the lexical arm found
-# scores 1.0: its query is plainto_tsquery, which needs EVERY content word of
-# the message in that one row. A row only the semantic arm found scores its
-# cosine relevance. Nothing else: rank alone is not evidence of a match.
+# How a place is scored for a message (topic_scores, page_scores): the best
+# of its turn rows among the search's hits (memory_retrieval.recall_memories
+# over turn rows, the search `recall` and the pre-fire use). A row the lexical
+# arm found scores 1.0: its query is plainto_tsquery, which needs EVERY content
+# word of the message in that one row. A row only the semantic arm found
+# scores its cosine relevance. Nothing else: rank alone is not evidence of a
+# match.
 #
 # JOIN_SCORE: recall's own floor (memory_retrieval.RELEVANCE_FLOOR = 0.3) is
 # where a semantic hit stops being noise, i.e. "may be relevant". Joining a
-# topic loads its whole history into the turn, which needs far more than
-# "may be relevant", so the bar is twice that floor. JOIN_MARGIN: two topics
+# place loads its whole history into the turn, which needs far more than
+# "may be relevant", so the bar is twice that floor. JOIN_MARGIN: two places
 # whose best rows are within 0.1 cosine of each other are the same broad area
-# to the embedder, and the message is not clearly about either; it then
-# starts a new topic. Neither number is measured on topic picks yet; a replay
-# of real picks would measure them, and they are the two to move.
+# to the embedder, and the message is not clearly about either; it then stays
+# where the person was. Neither number is measured on picks yet; a replay of
+# real picks would measure them, and they are the two to move.
 JOIN_SCORE = 0.6
 JOIN_MARGIN = 0.1
-
-# A follow-on reply (is_follow_on): at most FOLLOW_ON_SHORT_WORDS words, or
-# at most FOLLOW_ON_MAX_WORDS opening with one of _FOLLOW_ON_OPENERS. Such a
-# message carries no subject of its own, so the search has nothing to score;
-# it answers whatever was just said.
-FOLLOW_ON_SHORT_WORDS = 3
-FOLLOW_ON_MAX_WORDS = 8
-_FOLLOW_ON_OPENERS = frozenset({
-    "yes", "yeah", "yep", "yup", "no", "nope", "ok", "okay", "k", "sure", "fine", "do", "don't",
-    "dont", "go", "please", "thanks", "thank", "that", "that's", "thats", "this", "it", "it's",
-    "and", "also", "but", "then", "sounds", "great", "perfect", "agreed", "right", "exactly",
-    "correct", "same", "both", "neither", "option", "try", "keep", "stop", "continue", "again"})
 
 _TOPIC_CURRENT = "The person's last messages were in this topic"
 
@@ -779,23 +797,6 @@ def _current_key(current_thread_id: Optional[str]) -> str:
     return _topic_key("thread", tid) if tid else ""
 
 
-def is_short_reply(message: str) -> bool:
-    """A bare reply ("yes", "do that"): too short to carry a subject of its
-    own, so it stays on the topic just in use with no pick."""
-    return len(re.findall(r"[\w']+", str(message or "").lower())) <= FOLLOW_ON_SHORT_WORDS
-
-
-def is_follow_on(message: str) -> bool:
-    """A short reply that carries no subject of its own ("yes", "do that",
-    "ok go ahead with the second one"): it stays on the topic just in use."""
-    words = re.findall(r"[\w']+", str(message or "").lower())
-    if not words:
-        return True
-    if len(words) <= FOLLOW_ON_SHORT_WORDS:
-        return True
-    return len(words) <= FOLLOW_ON_MAX_WORDS and words[0] in _FOLLOW_ON_OPENERS
-
-
 def _hit_strength(h: dict) -> float:
     if "lexical" in (h.get("matched") or []) or h.get("lex_rank") is not None:
         return 1.0
@@ -808,7 +809,7 @@ def _hit_strength(h: dict) -> float:
 async def topic_scores(pool, entity_id: int, message: str) -> list[tuple[str, float]]:
     """Every topic the search finds for `message`, as (list key, score), best
     first (the scoring is described at JOIN_SCORE). A search that cannot run
-    finds nothing: the message then starts a new topic."""
+    finds nothing: the message then stays where the person was."""
     from mastercode.memory_retrieval import recall_memories
 
     text = str(message or "").strip()
@@ -840,270 +841,6 @@ async def topic_scores(pool, entity_id: int, message: str) -> list[tuple[str, fl
         best[key] = max(best.get(key, 0.0), _hit_strength(h))
     return sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
 
-
-def clear_match(scores: list[tuple[str, float]], live: Optional[set] = None) -> Optional[str]:
-    """The one topic the message clearly belongs to, or None: the best score
-    at least JOIN_SCORE and at least JOIN_MARGIN over the runner-up. `live`:
-    the keys a pick may land in (a deleted or root thread's rows are not)."""
-    if live is not None:
-        scores = [kv for kv in scores if kv[0] in live]
-    if not scores:
-        return None
-    top_key, top = scores[0]
-    second = scores[1][1] if len(scores) > 1 else 0.0
-    if top >= JOIN_SCORE and top - second >= JOIN_MARGIN:
-        return top_key
-    return None
-
-
-def _topic_thread_sql() -> str:
-    """The Host's live, non-root threads among $2 as topics: title, type,
-    last activity and the newest row of each side, markers left out. Each a
-    few index reads (v219's thread indexes, as circles_threads.list_threads
-    reads them). $1 entity."""
-    from mastercode import circles_threads as ct
-
-    def newest(role: str) -> str:
-        return ("SELECT em.id FROM entity_memory em WHERE " + ct._THREAD_ROWS
-                + " AND (em.metadata->'source_context'->>'ref') = c.id::text"
-                + f" AND (em.metadata->>'role') = '{role}' AND " + ct._NOT_MARKER
-                + " ORDER BY em.created_at DESC, em.id DESC LIMIT 1")
-    return (
-        "SELECT c.id, c.title, c.closed_at, t.name AS type_name,"
-        "       GREATEST(c.created_at, la.at) AS last_activity, u.id AS newest_user, h.id AS newest_host"
-        "  FROM circles_threads c"
-        "  LEFT JOIN turn_types t ON t.id = c.type_id AND t.entity_id = c.entity_id"
-        f" LEFT JOIN LATERAL (SELECT max({ct._LANDED}) AS at FROM entity_memory em WHERE {ct._THREAD_ROWS}"
-        "      AND (em.metadata->'source_context'->>'ref') = c.id::text) la ON true"
-        f" LEFT JOIN LATERAL ({newest('user')}) u ON true"
-        f" LEFT JOIN LATERAL ({newest('assistant')}) h ON true"
-        " WHERE c.entity_id = $1 AND c.deleted_at IS NULL"
-        "   AND c.builtin_type IS DISTINCT FROM 'root'"
-        "   AND c.id = ANY($2::uuid[])")
-
-
-async def _topic_scopes(pool, entity_id: int, keys: list[str]) -> dict[str, tuple]:
-    """Scope tuples (as _fit reads them) for the live topics among `keys`;
-    a deleted or root thread is absent."""
-    ids = [k.split(":", 1)[1] for k in keys if k.startswith("thread:")]
-    out: dict[str, tuple] = {}
-    if ids:
-        for r in await pool.fetch(_topic_thread_sql(), entity_id, ids):
-            out[_topic_key("thread", str(r["id"]))] = (
-                "thread", str(r["id"]), r["title"] or "Untitled topic", r["type_name"],
-                r["last_activity"], r["newest_user"], r["newest_host"])
-    return out
-
-
-def _day(ts: Optional[datetime]) -> str:
-    if ts is None:
-        return ""
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    ts = ts.astimezone(timezone.utc)
-    return f"{ts:%b} {ts.day}"
-
-
-def topic_marker_text(*, new: bool, title: str, last_activity: Optional[datetime] = None) -> str:
-    """The one line a topic switch leaves in the feed: which way the
-    placement went, so a wrong one is seen."""
-    if new:
-        return f"new topic: {title}" if title else "new topic"
-    day = _day(last_activity)
-    return f"continuing: {title}" + (f", {day}" if day else "")
-
-
-async def write_topic_marker(conn, entity_id: int, thread_id: Optional[str], text: str,
-                             choice: Optional[list] = None) -> int:
-    """The switch, written into the topic the message went to, just before the
-    message's own row: a marker turn the person and the Host both read, kept
-    out of mining and of a topic's last exchange like the other markers.
-    `choice`: the topics the Host may still move the message to in its turn
-    (thread_choice), kept on the marker so a send that asked for the topic
-    first (POST /topic, then topic_picked) finds them (pending_choice)."""
-    from mastercode import circles_threads as ct
-    md = {"role": "assistant", "source_kind": TOPIC_MARKER_KIND, "app_id": "circles",
-          "source_context": ct.descriptor_for(thread_id)}
-    if choice:
-        md["choice"] = list(choice)
-    return await conn.fetchval(
-        "INSERT INTO entity_memory"
-        "  (entity_id, content, memory_type, importance, status, source_session,"
-        "   project_id, metadata)"
-        " VALUES ($1, $2, 'turn', 0.1, 'active', 'circles:topic', NULL, $3::jsonb)"
-        " RETURNING id", entity_id, text, json.dumps(md))
-
-
-@dataclass(frozen=True)
-class TopicLanding:
-    """Where a Circles message goes. `thread_id` None is the original
-    conversation. `marker` is the line written for a switch ('' when the
-    message stays in the topic the person was last in). `picked`: the Host
-    decided (a join, a new topic, a follow-on kept); False only for the root
-    thread, where nothing is decided, or when nothing at all could be
-    written (the route keeps the message where it was)."""
-    thread_id: Optional[str]
-    title: str
-    new: bool = False
-    moved: bool = False
-    marker: str = ""
-    picked: bool = False
-    root: bool = False
-    follow_on: bool = False
-    failure: str = ""
-    related: tuple = ()
-    # The topics the Host may still move the message to in its turn
-    # (runtime/thread_choice), as frame candidates; () when the placement
-    # was settled (a clear match, a follow-on, the root thread).
-    choice: tuple = ()
-
-
-async def land_topic(pool, entity_id: int, pick: Pick, *, current_key: Optional[str],
-                     last_activity: Optional[datetime] = None,
-                     choice: Optional[list] = None) -> TopicLanding:
-    """Make the Host's topic pick real, in one transaction: a new topic is a
-    new circles_threads row with the Host's title; a closed topic picked is
-    opened again; a deleted one is never landed in (PickGone, nothing
-    written). The marker is written when the topic changes (`current_key`
-    None: the person has no topic yet this visit, so it always is)."""
-    if not pick.ok:
-        raise ValueError("a failed pick lands nowhere")
-    from mastercode import circles_threads as ct
-
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            if pick.new:
-                row = await ct.create_thread(conn, entity_id, title=pick.title or None, origin="user")
-                tid, title = str(row["id"]), row.get("title") or pick.title
-            elif pick.kind == "app":
-                # No topic is offered as app:circles any more; a pick naming
-                # it lands like any gone topic: in a new one.
-                raise PickGone("the original conversation is no topic")
-            else:
-                st = await conn.fetchrow(
-                    "SELECT closed_at, builtin_type FROM circles_threads WHERE id = $1::uuid"
-                    " AND entity_id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE",
-                    pick.ref, entity_id)
-                if st is None or st["builtin_type"] is not None:
-                    raise PickGone(f"the picked topic is gone: {pick.kind}:{pick.ref}")
-                if st["closed_at"] is not None:
-                    await conn.execute(
-                        "UPDATE circles_threads SET closed_at = NULL WHERE id = $1::uuid AND entity_id = $2",
-                        pick.ref, entity_id)
-                tid, title = pick.ref, pick.title
-            key = _current_key(tid)
-            moved = key != current_key
-            marker = ""
-            if moved or pick.new:
-                marker = topic_marker_text(new=pick.new, title=title, last_activity=last_activity)
-                await write_topic_marker(conn, entity_id, tid, marker, choice=choice)
-    return TopicLanding(thread_id=tid, title=title, new=pick.new, moved=moved, marker=marker, picked=True,
-                        choice=tuple(choice or ()))
-
-
-async def _related(pool, entity_id: int, scores: list[tuple[str, float]], chosen_key: str) -> tuple:
-    """The other topics the search found, best first, as one-line pointers:
-    {id, title, last_active}. Never their turns."""
-    keys = [k for k, sc in scores if k != chosen_key and sc > 0][:TOPIC_RELATED_MAX * 2]
-    if not keys:
-        return ()
-    scopes = await _topic_scopes(pool, entity_id, keys)
-    out = []
-    for k in keys:
-        s = scopes.get(k)
-        if s is None:
-            continue
-        out.append({"id": s[1], "title": _clip(s[2], _TITLE_CHARS),
-                    "last_active": s[4].isoformat() if s[4] else None})
-        if len(out) >= TOPIC_RELATED_MAX:
-            break
-    return tuple(out)
-
-
-async def _title_of(pool, entity_id: int, key: str) -> str:
-    scopes = await _topic_scopes(pool, entity_id, [key])
-    return scopes[key][2] if key in scopes else ""
-
-
-def candidate_dicts(cands: list) -> list[dict]:
-    """Candidates as the turn's frame carries them (runtime/thread_choice)."""
-    return [{"kind": c.kind, "ref": c.ref, "title": c.title,
-             "last_activity": c.last_activity.isoformat() if c.last_activity else None,
-             "last_user": c.last_user, "last_host": c.last_host,
-             **({"archived": True} if c.archived else {})} for c in cands]
-
-
-async def pick_topic(pool, entity_id: int, message: str, *, current_thread_id: Optional[str] = None,
-                     current_known: bool = True) -> TopicLanding:
-    """Where a message typed in Circles goes (the one-conversation send); the
-    rules are at the top of this section. `current_thread_id`: the topic the
-    person was last in; `current_known` False: they have been in none this
-    visit (a blank page), so nothing is a follow-on and any landing is a
-    switch. No model call: an unclear message starts a topic of its own and
-    carries its candidate topics (TopicLanding.choice) for the Host's pick in
-    its turn. A database error propagates to the route, which keeps the
-    message where it was."""
-    from mastercode import circles_threads as ct
-    from mastercode.runtime import root_turn
-    from mastercode.runtime.thread_choice import CHOICE_MAX
-
-    cur = ct.canonical_id(current_thread_id)
-    if cur and await root_turn.is_root_thread(pool, entity_id, cur):
-        return TopicLanding(thread_id=cur, title=root_turn.ROOT_TITLE, root=True)
-    cur_key = _current_key(cur) if current_known else None
-    scores = await topic_scores(pool, entity_id, message)
-    replying = None
-    if cur_key and is_follow_on(message):
-        title = await _title_of(pool, entity_id, cur_key)
-        if title and is_short_reply(message):
-            return TopicLanding(thread_id=cur, title=title, picked=True, follow_on=True,
-                                related=await _related(pool, entity_id, scores, cur_key))
-        # Opens like a reply but may carry a subject of its own: the topic in
-        # use is offered to the Host, unless another one clearly matches.
-        replying = cur_key if title else None
-    scopes = await _topic_scopes(pool, entity_id, [k for k, _ in scores] + ([replying] if replying else []))
-    live = set(scopes.keys())
-    join = clear_match(scores, live)
-    if join:
-        s = scopes[join]
-        landing = await land_topic(pool, entity_id, Pick(ok=True, kind="thread", ref=s[1], title=s[2]),
-                                   current_key=cur_key, last_activity=s[4])
-        return replace(landing, related=await _related(pool, entity_id, scores, join))
-    keys: list[str] = [replying] if replying else []
-    keys += [k for k, sc in scores if k in live and sc >= JOIN_SCORE and k not in keys]
-    cands = await _fit(pool, entity_id, [scopes[k] for k in keys[:CHOICE_MAX] if k in scopes],
-                       budget_tokens=CHOICE_BUDGET_TOKENS, current=None, current_note=_TOPIC_CURRENT)
-    landing = await land_topic(pool, entity_id, Pick(ok=True, kind="thread", new=True, title=""),
-                               current_key=cur_key, choice=candidate_dicts(cands))
-    return replace(landing, related=await _related(pool, entity_id, scores, _current_key(landing.thread_id)))
-
-
-async def pending_choice(pool, entity_id: int, thread_id: Optional[str]) -> list[dict]:
-    """The candidate topics a topic made for one message still carries for the
-    Host's pick (write_topic_marker `choice`), while nobody has written in it
-    yet: what a send after POST /topic gives its turn. [] otherwise."""
-    from mastercode import circles_threads as ct
-    tid = ct.canonical_id(thread_id)
-    if not tid:
-        return []
-    row = await pool.fetchrow(
-        "SELECT metadata->'choice' AS choice FROM entity_memory"
-        " WHERE entity_id = $1 AND memory_type = 'turn' AND status = 'active'"
-        "   AND metadata->>'source_kind' = $2"
-        "   AND metadata->'source_context'->>'kind' = 'thread' AND metadata->'source_context'->>'ref' = $3"
-        "   AND NOT EXISTS (SELECT 1 FROM entity_memory u WHERE u.entity_id = $1 AND u.memory_type = 'turn'"
-        "       AND u.metadata->>'role' = 'user' AND u.metadata->'source_context'->>'ref' = $3)"
-        " ORDER BY id DESC LIMIT 1", entity_id, TOPIC_MARKER_KIND, tid)
-    choice = row["choice"] if row is not None else None
-    if isinstance(choice, str):
-        try:
-            choice = json.loads(choice)
-        except ValueError:
-            choice = None
-    return list(choice) if isinstance(choice, list) else []
-
-
-# ── messaging apps and the Index: placed in software ─────────────────────────
 
 async def page_scores(pool, entity_id: int, message: str,
                       pages: Optional[list] = None) -> list[tuple[str, float]]:
@@ -1137,63 +874,615 @@ async def page_scores(pool, entity_id: int, message: str,
     return sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
 
 
+def clear_match(scores: list[tuple[str, float]], live: Optional[set] = None) -> Optional[str]:
+    """The one place the message clearly belongs to, or None: the best score
+    at least JOIN_SCORE and at least JOIN_MARGIN over the runner-up. `live`:
+    the keys a message may land in (a deleted or root thread's rows are
+    not). With the place the person was in among `live`, a match elsewhere
+    must beat that place's own score by JOIN_MARGIN."""
+    if live is not None:
+        scores = [kv for kv in scores if kv[0] in live]
+    if not scores:
+        return None
+    top_key, top = scores[0]
+    second = scores[1][1] if len(scores) > 1 else 0.0
+    if top >= JOIN_SCORE and top - second >= JOIN_MARGIN:
+        return top_key
+    return None
+
+
+# ── the rule ─────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Decision:
+    """Where the rule puts a message (decide). `key`: the place it goes, None
+    for a new one the surface makes. `basis`: why, in the frame's words
+    (thread_choice.render_block): 'joined' (a clear match took it away from
+    the place the person was in), 'matched' (a clear match settled it: that
+    place, or none to leave), 'kept' (a surface that `stays` kept it in the
+    place the person was in although another matched clearly; that one is
+    listed first), 'stayed' (the place the person was in, nothing else
+    matching clearly), 'new' (nowhere to stay). `current`: the place
+    the person was in, when it is one of the surface's places. `offer`: the
+    keys the frame lists, in order (() when settled)."""
+    key: Optional[str]
+    basis: str
+    current: Optional[str] = None
+    offer: tuple = ()
+
+
+def decide(scores: list[tuple[str, float]], places: dict, current: Optional[str], *,
+           offerable=None, stays: bool = False) -> Decision:
+    """The rule (this section's comment) on any surface, with no reads:
+    `scores` (key, score) best first, `places` the surface's places by key
+    (scope tuples, as _fit reads them), `current` the key of where the
+    person was last, `offerable` which places the Host's list may name (all
+    when None). `stays` (Surface.stays): a match never takes the message
+    away from the place the person is in ('kept'); it is listed first for
+    the Host's pick instead."""
+    from mastercode.runtime.thread_choice import CHOICE_MAX
+    live = set(places)
+    cur = current if current in live else None
+    join = clear_match(scores, live)
+    if join and (cur is None or join == cur):
+        return Decision(key=join, basis="matched", current=cur)
+    if join and not stays:
+        key, basis = join, "joined"
+    elif join:
+        # cur is not None here: with nowhere to stay, the match settled it.
+        key, basis = cur, "kept"
+    elif cur is not None:
+        key, basis = cur, "stayed"
+    else:
+        key, basis = None, "new"
+    ok = offerable or (lambda _scope: True)
+    # 'joined' lists the place it left first; 'kept' the place that matched,
+    # since the frame says the first one listed is the match.
+    first = cur if basis == "joined" else join if basis == "kept" else None
+    keys: list[str] = [first] if first is not None and ok(places[first]) else []
+    scored = [k for k, sc in scores if k in live and sc > 0]
+    # Newest first; a tie keeps the surface's own order of its places.
+    recent = sorted(places, key=lambda k: _sort_key(places[k]), reverse=True)
+    for k in scored + recent:
+        if k != key and k not in keys and ok(places[k]):
+            keys.append(k)
+    return Decision(key=key, basis=basis, current=cur, offer=tuple(keys[:CHOICE_MAX]))
+
+
+@dataclass(frozen=True)
+class Surface:
+    """Where a surface's messages live (the section's comment): `places`
+    (pool, entity_id, message) -> {key: scope tuple}, the places a message
+    may land in; `scores` (pool, entity_id, message, places) -> [(key,
+    score)], best first; `offerable` (scope) -> bool, which of them the
+    Host's list may name; `current_note`, how the list marks the place the
+    person was in."""
+    name: str
+    places: Any
+    scores: Any
+    offerable: Any = None
+    current_note: str = _CHAT_CURRENT
+    # The message stays in the place the person is in, however well another
+    # place matches (decide's `stays`). Circles: the person is IN a topic,
+    # as in any messaging app, and a word-for-word hit in an old topic
+    # ("take care of that for me") would move them out of it
+    # mid-conversation. A messaging app's one chat and the Index's send box
+    # route by match on purpose, so they keep it off.
+    stays: bool = False
+
+
+@dataclass(frozen=True)
+class Placed:
+    """What place found: the rule's `decision`, the surface's `places` by
+    key, the `scores` it decided on, and the `choice` the turn's frame lists
+    (candidate_dicts)."""
+    decision: Decision
+    places: dict
+    scores: list
+    choice: list
+
+
+async def place(pool, entity_id: int, surface: Surface, message: str,
+                current: Optional[str]) -> Placed:
+    """The one placement every surface makes. `current` is the key of where
+    the person was last; with `surface.stays` the rule's only other
+    per-surface input. Reads only; the surface lands the decision in its own
+    way (land_topic, land_pick, land_index_pick)."""
+    places = await surface.places(pool, entity_id, message)
+    scores = await surface.scores(pool, entity_id, message, places)
+    d = decide(scores, places, current, offerable=surface.offerable, stays=surface.stays)
+    return Placed(d, places, scores,
+                  await offer_dicts(pool, entity_id, d, places, current_note=surface.current_note))
+
+
+async def offer_dicts(pool, entity_id: int, d: Decision, places: dict, *,
+                      current_note: str = _CHAT_CURRENT) -> list[dict]:
+    """A decision's offer as the frame carries it: each place with its last
+    exchange, as many as fit in CHOICE_BUDGET_TOKENS, the place the message
+    left always kept, whatever the budget, since the frame says it is
+    listed."""
+    if not d.offer:
+        return []
+    kept = d.current if d.current in d.offer else None
+    cands = await _fit(pool, entity_id, [places[k] for k in d.offer], budget_tokens=CHOICE_BUDGET_TOKENS,
+                       current=tuple(kept.split(":", 1)) if kept else None, current_note=current_note)
+    return candidate_dicts(cands, current_key=d.current)
+
+
+def candidate_dicts(cands: list, *, current_key: Optional[str] = None) -> list[dict]:
+    """Candidates as the turn's frame carries them (runtime/thread_choice).
+    The place the person was in (`current_key`) is marked current."""
+    return [{"kind": c.kind, "ref": c.ref, "title": c.title,
+             "last_activity": c.last_activity.isoformat() if c.last_activity else None,
+             "last_user": c.last_user, "last_host": c.last_host,
+             **({"archived": True} if c.archived else {}),
+             **({"current": True} if current_key and c.key == current_key else {})} for c in cands]
+
+
+# ── Circles' topics ──────────────────────────────────────────────────────────
+
+def _topic_thread_sql(every: bool = False) -> str:
+    """The Host's live, non-root threads as topics (among $2, or `every` one):
+    title, type, last activity and the newest row of each side, markers left
+    out. Each a few index reads (v219's thread indexes, as circles_threads
+    .list_threads reads them), so every topic costs what the page's own list
+    does. $1 entity."""
+    from mastercode import circles_threads as ct
+
+    def newest(role: str) -> str:
+        return ("SELECT em.id FROM entity_memory em WHERE " + ct._THREAD_ROWS
+                + " AND (em.metadata->'source_context'->>'ref') = c.id::text"
+                + f" AND (em.metadata->>'role') = '{role}' AND " + ct._NOT_MARKER
+                + " ORDER BY em.created_at DESC, em.id DESC LIMIT 1")
+    return (
+        "SELECT c.id, c.title, c.closed_at, t.name AS type_name,"
+        "       GREATEST(c.created_at, la.at) AS last_activity, u.id AS newest_user, h.id AS newest_host"
+        "  FROM circles_threads c"
+        "  LEFT JOIN turn_types t ON t.id = c.type_id AND t.entity_id = c.entity_id"
+        f" LEFT JOIN LATERAL (SELECT max({ct._LANDED}) AS at FROM entity_memory em WHERE {ct._THREAD_ROWS}"
+        "      AND (em.metadata->'source_context'->>'ref') = c.id::text) la ON true"
+        f" LEFT JOIN LATERAL ({newest('user')}) u ON true"
+        f" LEFT JOIN LATERAL ({newest('assistant')}) h ON true"
+        " WHERE c.entity_id = $1 AND c.deleted_at IS NULL"
+        "   AND c.builtin_type IS DISTINCT FROM 'root'"
+        + ("" if every else "   AND c.id = ANY($2::uuid[])"))
+
+
+async def _topic_scopes(pool, entity_id: int, keys: Optional[list[str]] = None) -> dict[str, tuple]:
+    """Scope tuples (as _fit reads them) for the live topics among `keys`, or
+    for every live topic when `keys` is None; a deleted or root thread is
+    absent."""
+    if keys is None:
+        rows = await pool.fetch(_topic_thread_sql(every=True), entity_id)
+    else:
+        ids = [k.split(":", 1)[1] for k in keys if k.startswith("thread:")]
+        rows = await pool.fetch(_topic_thread_sql(), entity_id, ids) if ids else []
+    return {_topic_key("thread", str(r["id"])): (
+                "thread", str(r["id"]), r["title"] or "Untitled topic", r["type_name"],
+                r["last_activity"], r["newest_user"], r["newest_host"]) for r in rows}
+
+
+async def _circles_places(pool, entity_id: int, _message: str) -> dict:
+    return await _topic_scopes(pool, entity_id)
+
+
+async def _circles_scores(pool, entity_id: int, message: str, _places: dict) -> list:
+    return await topic_scores(pool, entity_id, message)
+
+
+CIRCLES = Surface("circles", places=_circles_places, scores=_circles_scores, current_note=_TOPIC_CURRENT,
+                  stays=True)
+
+
+def _moved_on_sql() -> str:
+    """The newest shown row of topic $2: a move marker there means its
+    conversation went on elsewhere (a Split's marker.thread_id, the Host's
+    move's marker.moved_to). $1 entity."""
+    from mastercode import circles_threads as ct
+    return ("SELECT em.metadata->>'source_kind' AS kind, em.metadata->'marker' AS marker"
+            " FROM entity_memory em WHERE " + ct._THREAD_ROWS
+            + " AND (em.metadata->'source_context'->>'ref') = $2"
+            + f" ORDER BY {ct._LANDED} DESC, em.id DESC LIMIT 1")
+
+
+async def _followed(pool, entity_id: int, thread_id: Optional[str]) -> Optional[str]:
+    """Where the conversation in `thread_id` is now: the thread itself, the
+    thread it was folded into (circles_threads.live_thread_id: a topic made
+    for one message and folded into the Host's pick), or the thread a move
+    took its last exchange to, when the newest row it shows is that move's
+    marker (Circles' page does not follow a move it was not told about, so
+    the page keeps naming the topic the exchange left). None when it is gone.
+    At most a few hops: a chain that loops ends where it started."""
+    from mastercode import circles_threads as ct
+    tid = ct.canonical_id(thread_id)
+    seen: set = set()
+    while tid and tid not in seen and len(seen) < 4:
+        seen.add(tid)
+        tid = ct.canonical_id(await ct.live_thread_id(pool, entity_id, tid))
+        if not tid:
+            return None
+        row = await pool.fetchrow(_moved_on_sql(), entity_id, tid)
+        if row is None or row["kind"] != "thread_marker":
+            return tid
+        m = _md(row["marker"])
+        to = m.get("moved_to") if isinstance(m.get("moved_to"), dict) else {}
+        nxt = (str(to.get("ref")) if to.get("kind") == "thread" and to.get("ref")
+               else str(m.get("thread_id") or ""))
+        if not nxt or ct.canonical_id(nxt) == tid:
+            return tid
+        tid = ct.canonical_id(nxt)
+    return tid
+
+
+# The person's newest message in a live, open, non-root topic, whichever app
+# sent it (a messaging app's thread is a topic of the feed too): per topic its
+# newest person row through the thread rows' index (v219), then the newest of
+# those. $1 entity.
+def _recent_topic_sql() -> str:
+    from mastercode import circles_threads as ct
+    return ("SELECT c.id::text AS id, u.at FROM circles_threads c"
+            f" JOIN LATERAL (SELECT {ct._LANDED} AS at FROM entity_memory em WHERE {ct._THREAD_ROWS}"
+            "     AND (em.metadata->'source_context'->>'ref') = c.id::text"
+            f"     AND (em.metadata->>'role') = 'user' AND {ct._NOT_MARKER}"
+            f"   ORDER BY {ct._LANDED} DESC LIMIT 1) u ON true"
+            " WHERE c.entity_id = $1 AND c.deleted_at IS NULL AND c.closed_at IS NULL"
+            "   AND c.builtin_type IS DISTINCT FROM 'root'"
+            " ORDER BY u.at DESC LIMIT 1")
+
+
+@dataclass(frozen=True)
+class CurrentTopic:
+    """The topic the person is in (current_topic): `key` its list key, None
+    for none; `source` 'page' (the page named it) or 'recent' (the topic of
+    their newest message)."""
+    key: Optional[str]
+    source: str = ""
+
+
+async def current_topic(pool, entity_id: int, page_thread_id: Optional[str]) -> CurrentTopic:
+    """Circles' "where the person was last" (the rule's one per-surface
+    input): the topic the page names, followed to where its conversation
+    went (_followed); else the topic of their newest message in the feed
+    (not the root thread, not deleted, not closed, not a project), however
+    long ago, as a messaging app's chat keeps its last thread."""
+    from mastercode import circles_threads as ct
+    from mastercode.runtime import root_turn
+    if page_thread_id:
+        tid = await _followed(pool, entity_id, page_thread_id)
+        # Only a live topic of this Host: _followed stops after a few hops
+        # and an id it ends on is not checked, so one deleted since (or never
+        # this Host's) is no place to stay; the person's newest message then
+        # says where they are.
+        if (tid and await ct.thread_exists_open(pool, entity_id, tid) is not None
+                and not await root_turn.is_root_thread(pool, entity_id, tid)):
+            return CurrentTopic(key=_current_key(tid), source="page")
+    row = await pool.fetchrow(_recent_topic_sql(), entity_id)
+    if row is None:
+        return CurrentTopic(key=None)
+    return CurrentTopic(key=_current_key(ct.canonical_id(row["id"])), source="recent")
+
+
+def _day(ts: Optional[datetime]) -> str:
+    if ts is None:
+        return ""
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    ts = ts.astimezone(timezone.utc)
+    return f"{ts:%b} {ts.day}"
+
+
+def topic_marker_text(*, new: bool, title: str, last_activity: Optional[datetime] = None) -> str:
+    """The one line a topic switch leaves in the feed: which way the
+    placement went, so a wrong one is seen."""
+    if new:
+        return f"new topic: {title}" if title else "new topic"
+    day = _day(last_activity)
+    return f"continuing: {title}" + (f", {day}" if day else "")
+
+
+async def write_topic_marker(conn, entity_id: int, thread_id: Optional[str], text: str,
+                             choice: Optional[list] = None, basis: str = "") -> int:
+    """The switch, written into the topic the message went to, just before the
+    message's own row: a marker turn the person and the Host both read, kept
+    out of mining and of a topic's last exchange like the other markers.
+    `choice`: the topics the Host may still move the message to in its turn
+    (thread_choice), kept on the marker with the placement's `basis` so a
+    send that asked for the topic first (POST /topic, then topic_picked)
+    finds them (pending_placement)."""
+    from mastercode import circles_threads as ct
+    md = {"role": "assistant", "source_kind": TOPIC_MARKER_KIND, "app_id": "circles",
+          "source_context": ct.descriptor_for(thread_id)}
+    if choice:
+        md["choice"] = list(choice)
+    if basis:
+        md["basis"] = basis
+    return await conn.fetchval(
+        "INSERT INTO entity_memory"
+        "  (entity_id, content, memory_type, importance, status, source_session,"
+        "   project_id, metadata)"
+        " VALUES ($1, $2, 'turn', 0.1, 'active', 'circles:topic', NULL, $3::jsonb)"
+        " RETURNING id", entity_id, text, json.dumps(md))
+
+
+@dataclass(frozen=True)
+class TopicLanding:
+    """Where a Circles message goes. `marker` is the line written for a
+    switch ('' when the message stays in the topic the person was in).
+    `picked`: placed by the rule; False only for the root thread, where
+    nothing is decided, or when nothing at all could be written (the route
+    keeps the message where it was)."""
+    thread_id: Optional[str]
+    title: str
+    new: bool = False
+    moved: bool = False
+    marker: str = ""
+    picked: bool = False
+    root: bool = False
+    failure: str = ""
+    related: tuple = ()
+    # The topics the Host may still move the message to in its turn
+    # (runtime/thread_choice), as frame candidates; () when a match settled
+    # it.
+    choice: tuple = ()
+    # Why it went where it did (Decision.basis, for the frame's words,
+    # thread_choice.render_block), or 'unplaced': a send naming no topic that
+    # is not the page's own, where the person's topic was not looked for.
+    basis: str = ""
+
+
+async def land_topic(pool, entity_id: int, pick: Pick, *, current_key: Optional[str],
+                     last_activity: Optional[datetime] = None,
+                     choice: Optional[list] = None, basis: str = "") -> TopicLanding:
+    """Make a topic placement real, in one transaction: a new topic is a new
+    circles_threads row with the given title; a closed topic landed in is
+    opened again; a deleted one is never landed in (PickGone, nothing
+    written). The marker is written when the topic changes (`current_key`
+    None: the person has no topic yet, so it always is)."""
+    if not pick.ok:
+        raise ValueError("a failed pick lands nowhere")
+    from mastercode import circles_threads as ct
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            if pick.new:
+                row = await ct.create_thread(conn, entity_id, title=pick.title or None, origin="user")
+                tid, title = str(row["id"]), row.get("title") or pick.title
+            elif pick.kind == "app":
+                # No topic is offered as app:circles any more; a pick naming
+                # it lands like any gone topic: in a new one.
+                raise PickGone("the original conversation is no topic")
+            else:
+                st = await conn.fetchrow(
+                    "SELECT closed_at, builtin_type FROM circles_threads WHERE id = $1::uuid"
+                    " AND entity_id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE",
+                    pick.ref, entity_id)
+                if st is None or st["builtin_type"] is not None:
+                    raise PickGone(f"the picked topic is gone: {pick.kind}:{pick.ref}")
+                if st["closed_at"] is not None:
+                    await conn.execute(
+                        "UPDATE circles_threads SET closed_at = NULL WHERE id = $1::uuid AND entity_id = $2",
+                        pick.ref, entity_id)
+                tid, title = pick.ref, pick.title
+            key = _current_key(tid)
+            moved = key != current_key
+            marker = ""
+            if moved or pick.new:
+                marker = topic_marker_text(new=pick.new, title=title, last_activity=last_activity)
+                await write_topic_marker(conn, entity_id, tid, marker, choice=choice, basis=basis)
+    return TopicLanding(thread_id=tid, title=title, new=pick.new, moved=moved, marker=marker, picked=True,
+                        choice=tuple(choice or ()), basis=basis)
+
+
+async def _related(pool, entity_id: int, scores: list[tuple[str, float]], chosen_key: str) -> tuple:
+    """The other topics the search found, best first, as one-line pointers:
+    {id, title, last_active}. Never their turns."""
+    keys = [k for k, sc in scores if k != chosen_key and sc > 0][:TOPIC_RELATED_MAX * 2]
+    if not keys:
+        return ()
+    scopes = await _topic_scopes(pool, entity_id, keys)
+    out = []
+    for k in keys:
+        s = scopes.get(k)
+        if s is None:
+            continue
+        out.append({"id": s[1], "title": _clip(s[2], _TITLE_CHARS),
+                    "last_active": s[4].isoformat() if s[4] else None})
+        if len(out) >= TOPIC_RELATED_MAX:
+            break
+    return tuple(out)
+
+
+async def pick_topic(pool, entity_id: int, message: str, *, current_thread_id: Optional[str] = None,
+                     current_known: bool = True, infer: bool = True) -> TopicLanding:
+    """Where a message typed in Circles goes: the one rule (place) over
+    Circles' topics. `current_thread_id`: the topic the page says the person
+    was last in; `current_known` False: the page names none this visit (a
+    blank page, a reload), and the server finds the topic the person is in
+    itself (current_topic) unless `infer` is False (a send whose words are
+    not the person's own, a carried message: nothing is assumed to
+    continue). A page in the root thread stays there. No model call. A
+    database error propagates to the route, which keeps the message where it
+    was."""
+    from mastercode import circles_threads as ct
+    from mastercode.runtime import root_turn
+
+    cur = ct.canonical_id(current_thread_id) if current_known else None
+    if cur and await root_turn.is_root_thread(pool, entity_id, cur):
+        return TopicLanding(thread_id=cur, title=root_turn.ROOT_TITLE, root=True)
+    here = (await current_topic(pool, entity_id, cur) if (cur or infer)
+            else CurrentTopic(key=None))
+    got = await place(pool, entity_id, CIRCLES, message, here.key)
+    d, places, scores, cands = got.decision, got.places, got.scores, got.choice
+    if d.key is not None and d.key == d.current:
+        # It stays: nothing is written, the topic is the one the person is in.
+        s = places[d.key]
+        return TopicLanding(thread_id=s[1], title=s[2], picked=True, choice=tuple(cands), basis=d.basis,
+                            related=await _related(pool, entity_id, scores, d.key))
+    if d.key is not None:
+        s = places[d.key]
+        landing = await land_topic(pool, entity_id, Pick(ok=True, kind="thread", ref=s[1], title=s[2]),
+                                   current_key=d.current, last_activity=s[4], choice=cands, basis=d.basis)
+        return replace(landing, related=await _related(pool, entity_id, scores, d.key))
+    # Nowhere to stay: a topic of its own, untitled until the Host names it.
+    # A send whose topic was not looked for says so ('unplaced').
+    basis = d.basis if (cur or infer) else "unplaced"
+    landing = await land_topic(pool, entity_id, Pick(ok=True, kind="thread", new=True, title=""),
+                               current_key=None, choice=cands, basis=basis)
+    return replace(landing, related=await _related(pool, entity_id, scores, _current_key(landing.thread_id)))
+
+
+async def stay_offer(pool, entity_id: int, message: str, thread_id: Optional[str]) -> dict:
+    """What a placement that kept `message` in topic `thread_id` leaves for
+    the Host's pick, {choice: [...], basis}: a send after POST /topic whose
+    placement wrote no marker (it stayed) reads it here, by the same rule
+    (place), since a stay keeps nothing in the topic. A match that settled it
+    is {choice: [], basis: 'matched'}; a default stay is 'stayed' with the
+    candidates, and a stay over a clear match elsewhere 'kept', that match
+    first. Reads only."""
+    from mastercode import circles_threads as ct
+    from mastercode.runtime import root_turn
+    tid = ct.canonical_id(thread_id)
+    none = {"choice": [], "basis": ""}
+    if not tid or await root_turn.is_root_thread(pool, entity_id, tid):
+        return none
+    key = _current_key(tid)
+    got = await place(pool, entity_id, CIRCLES, message, key)
+    if got.decision.current != key or got.decision.key != key:
+        return none
+    return {"choice": got.choice, "basis": got.decision.basis}
+
+
+async def pending_choice(pool, entity_id: int, thread_id: Optional[str]) -> list[dict]:
+    """The candidate topics of pending_placement."""
+    return (await pending_placement(pool, entity_id, thread_id))["choice"]
+
+
+async def pending_placement(pool, entity_id: int, thread_id: Optional[str]) -> dict:
+    """What a placement of POST /topic left for the Host's pick on the topic
+    it landed in (write_topic_marker `choice` and `basis`), while the person
+    has written nothing there since: what a send after POST /topic gives its
+    turn, {choice: [...], basis}. Empty when there is none. (A placement that
+    stayed in the person's topic writes no marker: stay_offer reads its offer
+    again.)"""
+    from mastercode import circles_threads as ct
+    tid = ct.canonical_id(thread_id)
+    if not tid:
+        return {"choice": [], "basis": ""}
+    row = await pool.fetchrow(
+        "SELECT m.metadata->'choice' AS choice, m.metadata->>'basis' AS basis FROM entity_memory m"
+        " WHERE m.entity_id = $1 AND m.memory_type = 'turn' AND m.status = 'active'"
+        "   AND m.metadata->>'source_kind' = $2"
+        "   AND m.metadata->'source_context'->>'kind' = 'thread' AND m.metadata->'source_context'->>'ref' = $3"
+        "   AND NOT EXISTS (SELECT 1 FROM entity_memory u WHERE u.entity_id = $1 AND u.memory_type = 'turn'"
+        "       AND u.metadata->>'role' = 'user' AND u.metadata->'source_context'->>'ref' = $3"
+        "       AND (u.created_at, u.id) > (m.created_at, m.id))"
+        " ORDER BY m.id DESC LIMIT 1", entity_id, TOPIC_MARKER_KIND, tid)
+    choice = row["choice"] if row is not None else None
+    if isinstance(choice, str):
+        try:
+            choice = json.loads(choice)
+        except ValueError:
+            choice = None
+    return {"choice": list(choice) if isinstance(choice, list) else [],
+            "basis": str((row["basis"] if row is not None else "") or "")}
+
+
+# ── messaging apps ───────────────────────────────────────────────────────────
+
+async def _connector_places(pool, entity_id: int, _message: str) -> dict:
+    return {f"{s[0]}:{s[1]}": s for s in await _scopes(pool, entity_id)}
+
+
+async def _connector_scores(pool, entity_id: int, message: str, _places: dict) -> list:
+    return sorted(await topic_scores(pool, entity_id, message) + await page_scores(pool, entity_id, message),
+                  key=lambda kv: (-kv[1], kv[0]))
+
+
+CONNECTOR = Surface("connector", places=_connector_places, scores=_connector_scores, current_note=_CHAT_CURRENT)
+
+
 @dataclass(frozen=True)
 class Placement:
     """Where a messaging app's message goes: (kind, ref) and whether it is a
-    new thread made for it, and the candidates the Host may move it to in its
-    turn (() when settled)."""
+    new thread made for it, the candidates the Host may move it to in its
+    turn (() when settled), and why it went there (Decision.basis)."""
     kind: str
     ref: str
     new: bool
     choice: tuple = ()
     provisional: bool = False
+    basis: str = ""
 
 
 async def place_connector(pool, entity_id: int, *, message: str, platform: str,
                           current: Optional[tuple[str, str]] = None) -> Optional[Placement]:
-    """A messaging app's message no reply, platform thread or command placed.
-    A clear match among the open threads and projects joins it. Otherwise it
-    lands in the thread this chat used last while that is open, else in a new
-    thread made for it, and the open threads go to the turn's frame for the
-    Host's pick (runtime/thread_choice). No model call. None only when no
-    thread could be written (the route then asks the person)."""
-    from mastercode.runtime.thread_choice import CHOICE_MAX
-    scopes_all = await _scopes(pool, entity_id)
-    open_keys = {f"{s[0]}:{s[1]}" for s in scopes_all}
-    scores = sorted(await topic_scores(pool, entity_id, message) + await page_scores(pool, entity_id, message),
-                    key=lambda kv: (-kv[1], kv[0]))
-    join = clear_match(scores, open_keys)
-    if join:
-        kind, _, ref = join.partition(":")
-        return Placement(kind=kind, ref=ref, new=False)
+    """A messaging app's message no reply, platform thread or command placed:
+    the one rule (place) over the open threads and pages, `current` the
+    thread this chat used last. A new place is a thread made for it. No model
+    call. None only when no thread could be written (the route then asks the
+    person)."""
     cur_key = f"{current[0]}:{current[1]}" if current else None
-    landed: Optional[tuple[str, str]] = current if cur_key in open_keys else None
-    new = False
-    if landed is None:
-        first = str(message or "").strip().splitlines()[0] if str(message or "").strip() else ""
-        try:
-            landing = await land_pick(pool, entity_id, Pick(ok=True, kind="thread", new=True,
-                                                            title=_clip(first, 60) or "New thread"),
-                                      platform=platform)
-        except PickGone:
-            return None
-        landed, new = (landing.kind, landing.ref), True
-    # The candidates: the threads that scored at all first, then the most
-    # recently active, as many as fit; never the one it landed in.
-    order = {k: i for i, (k, _) in enumerate(scores)}
-    landed_key = f"{landed[0]}:{landed[1]}"
-    others = [s for s in scopes_all if f"{s[0]}:{s[1]}" != landed_key]
-    scored = sorted((s for s in others if f"{s[0]}:{s[1]}" in order), key=lambda s: order[f"{s[0]}:{s[1]}"])
-    rest = sorted((s for s in others if f"{s[0]}:{s[1]}" not in order), key=_sort_key, reverse=True)
-    cands = await _fit(pool, entity_id, (scored + rest)[:CHOICE_MAX], budget_tokens=CHOICE_BUDGET_TOKENS,
-                       current=None, current_note=_CHAT_CURRENT)
-    return Placement(kind=landed[0], ref=str(landed[1]), new=new, choice=tuple(candidate_dicts(cands)),
-                     provisional=new)
+    got = await place(pool, entity_id, CONNECTOR, message, cur_key)
+    d, cands = got.decision, got.choice
+    if d.key is not None:
+        kind, _, ref = d.key.partition(":")
+        return Placement(kind=kind, ref=ref, new=False, choice=tuple(cands), basis=d.basis)
+    named = str(message or "").strip()
+    first = named.splitlines()[0] if named else ""
+    try:
+        landing = await land_pick(pool, entity_id, Pick(ok=True, kind="thread", new=True,
+                                                        title=_clip(first, 60) or "New thread"),
+                                  platform=platform)
+    except PickGone:
+        return None
+    return Placement(kind=landing.kind, ref=str(landing.ref), new=True, choice=tuple(cands),
+                     provisional=True, basis=d.basis)
 
+
+# ── the Workbench's Index ────────────────────────────────────────────────────
+
+def index_surface(pages: list, current: Optional[str] = None) -> Surface:
+    """The Index's places for one message: the first INDEX_PICK_K of `pages`
+    (its own search for the message, then the most recently active pages:
+    routes/workbench_index.pick_pages) and the open page (`current`, a
+    "project:<id>" key), open or archived; an id that is not one of the
+    entity's pages is dropped. The Host's list leaves the archived ones out."""
+    ids: list[int] = []
+    for pid in list(pages or [])[:INDEX_PICK_K]:
+        if int(pid) not in ids:
+            ids.append(int(pid))
+    if current and current.startswith("project:"):
+        try:
+            cur = int(current.split(":", 1)[1])
+        except ValueError:
+            cur = None
+        if cur is not None and cur not in ids:
+            ids.append(cur)
+
+    async def places(pool, entity_id: int, _message: str) -> dict:
+        return {f"{s[0]}:{s[1]}": s for s in await _index_scopes(pool, entity_id, ids)}
+
+    async def scores(pool, entity_id: int, message: str, found: dict) -> list:
+        return await page_scores(pool, entity_id, message, [int(k.split(":", 1)[1]) for k in found])
+
+    return Surface("index", places=places, scores=scores,
+                   offerable=lambda s: not (len(s) > 7 and s[7]), current_note=_INDEX_CURRENT)
+
+
+async def place_index(pool, entity_id: int, message: str, pages: list, *,
+                      current: Optional[str] = None) -> Placed:
+    """A message typed in the Index's send mode: the one rule (place) over
+    the Index's pages (index_surface), `current` the open page's key. The
+    route lands the decision (land_index_pick: a new page when `key` is
+    None)."""
+    return await place(pool, entity_id, index_surface(pages, current), message, current)
+
+
+# ── nets ─────────────────────────────────────────────────────────────────────
 
 async def clear_topic_for(pool, entity_id: int, message: str) -> Optional[str]:
     """The live topic `message` clearly belongs to (clear_match over
-    topic_scores, the pick's first step), as a thread id, or None. No model
+    topic_scores, the rule's first step), as a thread id, or None. No model
     call: the net under a send that names no thread (brain_service), which
     otherwise starts a topic of its own."""
     scores = await topic_scores(pool, entity_id, message)
@@ -1204,8 +1493,8 @@ async def clear_topic_for(pool, entity_id: int, message: str) -> Optional[str]:
 
 async def related_topics(pool, entity_id: int, message: str, *, thread_id: Optional[str]) -> tuple:
     """The topics the search finds for `message` besides the one it goes to
-    (`thread_id`, None for the original conversation), as one-line pointers:
-    what the turn's frame names when the page asked for the topic before
-    sending (routes/circles.py `topic_picked`). No model call."""
+    (`thread_id`), as one-line pointers: what the turn's frame names when the
+    page asked for the topic before sending (routes/circles.py
+    `topic_picked`). No model call."""
     return await _related(pool, entity_id, await topic_scores(pool, entity_id, message),
                           _current_key(thread_id))

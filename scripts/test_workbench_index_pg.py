@@ -44,16 +44,17 @@ scripts/test_project_list_speed_pg.py seeds (300 projects, 75,000 project turn r
   M. the marker: "Index message, picked this page: <reason>" (the placement's own
      reason), a turn row on the page (role assistant, index_pick, never mined), never
      shown as a page's last exchange to the Index or to a connector.
-  N. no page open and nothing matching clearly: nothing is made, nothing written, no
-     turn starts, and the person is asked which page, from the pages the Index found
-     (the Index's own "starts a new page" mode makes one).
+  N. no page open and nothing matching clearly: by the rule every surface uses
+    , the message starts a page of its own named from it, its
+     turn runs there, and the pages it scored are offered to the Host's pick.
   A. a clear match on an archived page restores it and the turn starts there; a
      refused restore (409) is reported with its reason, the page stays archived,
      nothing is written and no turn starts; a marker that cannot be written leaves
      the page archived (the restore is in the landing's transaction).
   F. with no page open and no clear match (the search finds nothing, a match outside
-     the list, two pages matching alike), the send starts nothing, writes nothing,
-     makes nothing, and hands back the pages it would have offered to choose from.
+     the list, two pages matching alike), the send starts a page of its own, one
+     marker and one turn, and the Host is offered the other pages, never an archived
+     one.
   W. the turn starts through brain_service.send_message as POST /api/brain/messages
      starts one: the words verbatim, the calling app and its permissions, the
      project, its thread key; the answer names the turn and where to follow it. The
@@ -1873,23 +1874,37 @@ async def run(dsn):
         block = handed(n_inner) or ""
         offered = re.findall(r"^- \[project:(\d+)\]", block, re.M)
         archived = {r["id"] for r in await pool.fetch("SELECT id FROM projects WHERE status = 'archived'")}
-        want_offered = [str(i) for i in want if i != pg["led_new"] and i not in archived][:8]
-        check("C ...and the other listed pages go to the turn for the Host's own pick, in the Index's words: "
-              "no archived page (a move does not restore one), never a Circles thread of its own",
-              offered == want_offered and "landed in 'Ledger two'" in block and "stays on this page" in block
+        # The rule every surface uses (thread_pick.decide): the pages that
+        # scored first (none here), then the most recently active by their
+        # newest turn row, a tie in the list's order; never archived.
+        newest = {int(r["pid"]): r["at"] for r in await pool.fetch(
+            "SELECT project_id AS pid, max(created_at) AS at FROM entity_memory WHERE entity_id = $1"
+            " AND memory_type = 'turn' AND status = 'active' AND project_id = ANY($2::int[]) GROUP BY 1",
+            E, list(want))}
+        live = [i for i in want if i != pg["led_new"] and i not in archived]
+        by_recent = sorted(live, key=lambda i: (newest.get(i) is not None, newest.get(i) or 0), reverse=True)
+        want_offered = [str(i) for i in by_recent][:8]
+        check("C ...and the other listed pages go to the turn for the Host's own pick, most recently active "
+              "first, in the Index's words: no archived page (a move does not restore one), never a Circles "
+              "thread of its own",
+              offered == want_offered and "stayed in 'Ledger two'" in block and "stays on this page" in block
               and "new=true" not in block, (offered, want_offered, block[:400]))
         fr = (INNER_CALLS[-1].get("frame") or {}).get("thread_choice") if len(INNER_CALLS) > n_inner else None
         check("C the frame names the Index and where the message landed",
               isinstance(fr, dict) and fr.get("surface") == "index"
               and fr.get("landed") == {"kind": "project", "ref": str(pg["led_new"]), "title": "Ledger two",
-                                       "provisional": False}, fr)
+                                       "provisional": False, "basis": "stayed"}, fr)
         n_inner = len(INNER_CALLS)
         status, out, rec, model = await send(W, pool, cmsg, pick_call(page=f"project:{pg['qk_many']}"),
                                              current=pg["led_new"])
-        check("C a clear match lands there, with the placement's own reason, and the turn is offered nothing",
+        hb = handed(n_inner) or ""
+        hoff = re.findall(r"^- \[project:(\d+)\]", hb, re.M)
+        check("C a clear match lands there, with the placement's own reason, and the open page it left is "
+              "offered back first, marked current (the rule every surface uses)",
               status == 200 and out.get("project_id") == pg["qk_many"]
               and out.get("reason") == "the conversation on this page matches the message clearly"
-              and handed(n_inner) == "", (status, out))
+              and "matched it clearly, away from the page the person has open" in hb
+              and hoff[:1] == [str(pg["led_new"])] and str(pg["qk_many"]) not in hoff, (status, out, hb[:400]))
 
         # ── W, M: a send that lands on a page ───────────────────────────────
         print("-- W, M: a send from the Index")
@@ -1942,15 +1957,20 @@ async def run(dsn):
         # ── N: no page open, nothing matching clearly ───────────────────────
         print("-- N: no page open and nothing matching clearly")
         before, n_inner = await counts(pool), len(INNER_CALLS)
-        nmsg = "Plan the kite festival for May"
+        nmsg = "Arrange the kite festival for May"
         status, out, rec, model = await send(W, pool, nmsg, pick_call())
-        cand = [c["project_id"] for c in out.get("candidates") or []]
-        check("N the person is asked which page, from the pages the Index found",
-              status == 200 and out.get("state") == "ask" and cand == listed(model) and cand, (status, out))
-        check("N ...nothing is made or written, and no turn starts",
-              await counts(pool) == before and len(INNER_CALLS) == n_inner and rec is None
-              and not await pool.fetchval("SELECT count(*) FROM projects WHERE name ILIKE '%kite festival%'"),
-              (before, await counts(pool), len(INNER_CALLS) - n_inner))
+        check("N with nowhere to stay it starts a page of its own, named from the message, and its turn runs "
+              "there (the rule every surface uses: no current place, a new one)",
+              status == 200 and out.get("state") == "started" and out.get("created") is True
+              and out.get("project_name") == nmsg
+              and out.get("reason") == "no page matched clearly and no page was open, so it started a page of its own",
+              (status, out))
+        nfr = (INNER_CALLS[-1].get("frame") or {}).get("thread_choice") if len(INNER_CALLS) > n_inner else {}
+        noff = [int(c["ref"]) for c in (nfr or {}).get("candidates") or []]
+        check("N ...one page and one marker made, one turn, the pages it scored offered to the Host",
+              await counts(pool) == (before[0] + 1, before[1] + 1) and len(INNER_CALLS) == n_inner + 1
+              and noff and set(noff) <= set(listed(model)) and (nfr or {}).get("landed", {}).get("basis") == "new",
+              (before, await counts(pool), noff, listed(model)))
 
         # ── A: archived picks ───────────────────────────────────────────────
         print("-- A: an archived pick")
@@ -2018,14 +2038,15 @@ async def run(dsn):
                 rec = await settle((out.get("turn") or {}).get("turn_id"))
             else:
                 status, out, rec, _m = await send(W, pool, fmsg, answer)
-            cand = {c["project_id"]: c for c in out.get("candidates") or []}
-            check(f"F {label}, no page open: 200 ask, the pages it would have offered to choose from, "
-                  "archived ones marked",
-                  status == 200 and out.get("state") == "ask" and bool(out.get("failure"))
-                  and pg["nar_name"] in cand and cand[pg["nar_name"]]["archived"] is True and set(cand) == fexpect,
-                  (status, out.get("state"), out.get("failure"), sorted(cand), sorted(fexpect)))
-            check(f"F {label}: nothing written, nothing made, no turn",
-                  await counts(pool) == before and len(INNER_CALLS) == n_inner and rec is None,
+            ffr = (INNER_CALLS[-1].get("frame") or {}).get("thread_choice") if len(INNER_CALLS) > n_inner else {}
+            foff = {int(c["ref"]) for c in (ffr or {}).get("candidates") or []}
+            check(f"F {label}, no page open: a page of its own named from the message, its turn started, "
+                  "the pages it would have offered listed for the Host, never an archived one",
+                  status == 200 and out.get("state") == "started" and out.get("created") is True
+                  and out.get("project_name") == fmsg and foff and pg["nar_name"] not in foff,
+                  (status, out.get("state"), out.get("created"), sorted(foff), sorted(fexpect)))
+            check(f"F {label}: one page made, one marker written, one turn",
+                  await counts(pool) == (before[0] + 1, before[1] + 1) and len(INNER_CALLS) == n_inner + 1,
                   (before, await counts(pool)))
         status, out, rec, model = await send(W, pool, "   ", pick_call(page=f"project:{pg['qk_one']}"))
         check("F an empty message is a 400 and places nothing", status == 400 and not model.calls, (status, out))

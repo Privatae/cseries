@@ -7,16 +7,18 @@ routes/circles.py feed/topic/send, circles-web's Host back).
   B. two messages on different topics run at the same time (one running turn
      per topic), and words for the topic already running go into that turn;
   C. a message about a topic last discussed 14 days ago, behind more than a
-     dozen newer topics, goes to that topic, and that topic's history is the
-     history the turn loads;
+     dozen newer topics, stays in the topic the person is in with that topic
+     listed first for the Host's pick; with no topic to stay in it goes to
+     that topic, and that topic's history is the history the turn loads;
   D. a message sent to the root thread never enters topic placement, and the
      root thread is never offered to the Host's pick;
-  N. conservative placement, with no model call: a near miss (same broad
-     area, another subject) starts a new topic and loads none of the other
-     topic's turns; a clear continuation joins; a short follow-on reply stays
-     on the topic in use; anything unclear starts a topic of its own and
-     carries the topics it may continue for the Host to pick in its own turn
-     (runtime/thread_choice); a switch leaves a marker saying which way it
+  N. one placement rule, with no model call (thread_pick.place): a message
+     stays in the topic in use, untitled or not, whether it clearly
+     continues another topic (listed first) or not (a near miss, a short
+     reply, an aside), and carries the other topics for the Host to pick in
+     its own turn
+     (runtime/thread_choice); a blank page continues the topic of the
+     person's newest message; a switch leaves a marker saying which way it
      went;
   F. the feed reads every topic as one conversation, newest page last, each
      row naming its topic, and pages back by its cursor;
@@ -180,11 +182,21 @@ async def main(dsn):
             "INSERT INTO circles_threads (entity_id, title, builtin_type) VALUES ($1, 'Root', 'root') RETURNING id::text", E)
         await turn(pool, "restart the nginx service on mgmt", "user", mins=5, thread=root)
 
-        # C: 14 days ago, behind 14 newer topics.
-        land = await tp.pick_topic(pool, E, "greenhouse heater thermostat settings",
+        # C: 14 days ago, behind 14 newer topics. From a topic the person is
+        # in, the message stays there (Surface.stays) and the match is
+        # offered first for the Host's pick.
+        kept = await tp.pick_topic(pool, E, "greenhouse heater thermostat settings",
                                    current_thread_id=newer[0])
         check("C a topic last active 14 days ago, behind 14 newer ones, is the clear match: the message "
-              "goes there, nothing offered", land.thread_id == old and not land.new and not land.choice, land)
+              "stays in the person's topic and the match is offered first",
+              kept.thread_id == newer[0] and not kept.new and not kept.marker and kept.basis == "kept"
+              and offered(kept)[:1] == [old], kept)
+        # With no topic to stay in (a send whose topic is not looked for),
+        # the clear match takes it.
+        land = await tp.pick_topic(pool, E, "greenhouse heater thermostat settings",
+                                   current_thread_id=None, current_known=False, infer=False)
+        check("C ...and with no topic to stay in, the message goes there, settled",
+              land.thread_id == old and not land.new and land.basis == "matched" and not land.choice, land)
         hist = await history_of(pool, land.thread_id)
         check("C the turn's history is that topic's turns",
               any("12C at night" in h for h in hist) and not any("tomato" in h.lower() or "errand" in h for h in hist),
@@ -196,39 +208,41 @@ async def main(dsn):
             " AND metadata->'source_context'->>'ref' = $2", tp.TOPIC_MARKER_KIND, old)]
         check("N the marker is written in the topic it went to", shown == [land.marker], shown)
 
-        # N: a clear continuation joins; a near miss starts a new topic.
+        # N: a clear continuation of another topic stays, the match offered
+        # first; anything else stays in the topic the person is in too, the
+        # other topics offered for the Host's pick.
         join = await tp.pick_topic(pool, E, "tomato blight treatment options", current_thread_id=old)
-        check("N a clear continuation joins its topic", join.thread_id == tom and not join.new, join)
+        check("N a clear continuation of another topic stays in the person's topic, that topic offered first",
+              join.thread_id == old and not join.new and join.basis == "kept" and offered(join)[:1] == [tom],
+              join)
+        n_topics = await pool.fetchval(
+            "SELECT count(*) FROM circles_threads WHERE entity_id = $1 AND deleted_at IS NULL", E)
         near = await tp.pick_topic(pool, E, "plan a new fence around the vegetable garden",
                                    current_thread_id=tom)
-        check("N a near miss (same garden, another subject) starts a topic of its own, offered none to join",
-              near.new and near.thread_id not in (tom, old) and near.moved and near.marker == "new topic"
-              and not near.choice, near)
-        check("N ...whose history holds none of the other topic's turns",
-              not any("tomato" in h.lower() for h in await history_of(pool, near.thread_id)))
-        stay = await tp.pick_topic(pool, E, "yes do that", current_thread_id=tom)
-        check("N a short follow-on reply stays on the topic in use, with no marker and nothing offered",
-              stay.thread_id == tom and stay.follow_on and not stay.marker and not stay.choice, stay)
-        stay2 = await tp.pick_topic(pool, E, "ok go ahead with the copper spray", current_thread_id=tom)
-        check("N an acknowledging reply starts a topic of its own and offers the Host only the topic in use",
-              stay2.new and stay2.thread_id != tom and offered(stay2) == [tom], stay2)
-        check("N ...kept on that topic's marker, for a send that asked first",
-              [c["ref"] for c in await tp.pending_choice(pool, E, stay2.thread_id)] == [tom])
-        # Longer than a bare reply and opening like one, but about something
-        # else: never assumed to continue the topic in use. The Host decides
-        # in its turn; until then it is a topic of its own.
-        aside = await tp.pick_topic(pool, E, "also remind me to call mom tomorrow", current_thread_id=tom)
-        check("N a subject of its own after an opener ('also ...') is no follow-on: a topic of its own, "
-              "the topic in use offered", aside.new and aside.thread_id != tom and offered(aside) == [tom], aside)
-        aside2 = await tp.pick_topic(pool, E, "this weekend plan a trip to Rome", current_thread_id=tom)
-        check("N ...as is one opening 'this ...': the Host decides whether it continues the topic in use",
-              aside2.new and aside2.thread_id != tom and offered(aside2) == [tom], aside2)
-        alone = await tp.pick_topic(pool, E, "book a table for four on Friday evening", current_thread_id=tom)
-        check("N a message with nothing to continue starts a topic of its own with nothing offered",
-              alone.new and alone.thread_id != tom and not alone.choice, alone)
+        check("N a near miss (same garden, another subject) stays in the topic in use, with no marker, "
+              "the other topics offered for the Host's pick",
+              near.thread_id == tom and not near.new and not near.moved and not near.marker
+              and near.basis == "stayed" and old in offered(near) and tom not in offered(near), near)
+        for words in ("yes do that", "ok go ahead with the copper spray", "also remind me to call mom tomorrow",
+                      "this weekend plan a trip to Rome", "book a table for four on Friday evening"):
+            got = await tp.pick_topic(pool, E, words, current_thread_id=tom)
+            check(f"N {words!r}, matching no other topic clearly, stays in the topic in use, no marker",
+                  got.thread_id == tom and not got.new and not got.marker and got.basis == "stayed", got)
+        check("N ...and none of them made a topic",
+              await pool.fetchval("SELECT count(*) FROM circles_threads WHERE entity_id = $1 AND deleted_at IS NULL",
+                                  E) == n_topics)
+        check("N a stay writes no marker, so the offer is read again for a send that asked first",
+              [c["ref"] for c in (await tp.stay_offer(pool, E, "yes do that", tom))["choice"]] == offered(near))
+        # The person's newest message is in the tomato topic (a stay writes
+        # no row of its own: the send's turn does).
+        await turn(pool, "and the copper spray, how often", "user", mins=0, thread=tom)
         blank = await tp.pick_topic(pool, E, "yes", current_thread_id=None, current_known=False)
-        check("N on a blank page there is nothing to follow on from: a topic of its own",
-              blank.new and not blank.follow_on, blank)
+        check("N on a blank page the message continues the topic of the person's newest message",
+              blank.thread_id == tom and not blank.new, blank)
+        carried = await tp.pick_topic(pool, E, "yes", current_thread_id=None, current_known=False, infer=False)
+        check("N a send whose topic is not looked for starts a topic of its own ('unplaced'), all offered",
+              carried.new and carried.thread_id != tom and carried.basis == "unplaced" and tom in offered(carried),
+              carried)
         again = await tp.pick_topic(pool, E, "tomato blight treatment options", current_thread_id=tom)
         check("N a clear match for the topic in use stays there with no marker",
               again.thread_id == tom and not again.new and not again.marker, again)

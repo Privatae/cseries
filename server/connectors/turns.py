@@ -7,13 +7,14 @@ server/routes/connector.py is the HTTP side; this is the rest:
        /thread <n>;
     2. a reply to a message the map knows (message_map), to that thread;
     3. a message in a platform thread the map knows, to that thread;
-    4. everything else is placed in software (thread_pick.place_connector):
-       a clear score-based match joins its thread; otherwise the message
-       lands in the thread this chat used last (a new one for a new chat)
-       and the Host's own turn may move it to one of the open threads its
-       frame lists (runtime/thread_choice); the reply follows the move
-       (_follow_move). No model call places a message. A thread that cannot
-       be written runs no turn and asks the person (ASK_WHICH_THREAD).
+    4. everything else is placed by the rule Circles and the Index use too
+       (thread_pick.place_connector, thread_pick.place): a clear score-based
+       match joins its thread; otherwise the message stays in the thread
+       this chat used last (a new one for a new chat) and the Host's own
+       turn may move it to one of the threads its frame lists
+       (runtime/thread_choice); the reply follows the move (_follow_move).
+       No model call places a message. A thread that cannot be written runs
+       no turn and asks the person (ASK_WHICH_THREAD).
     A thread the person deleted or closed is never a landing place: 2 and 3
     pointing at one fall through to 4.
 
@@ -1072,10 +1073,11 @@ async def route(pool, caller, msg: Incoming):
         if s and await _open(pool, eid, *s):
             target = s
 
-    # 4. placed in software (thread_pick.place_connector): a clear match
-    # joins its thread; otherwise the message lands in the chat's last
-    # thread (or a new one) and the Host's own turn may move it to one of
-    # the open threads it is shown (runtime/thread_choice). No model call.
+    # 4. placed by the rule every surface uses (thread_pick.place_connector):
+    # a clear match joins its thread; otherwise the message stays in the
+    # chat's last thread (or a new one) and the Host's own turn may move it
+    # to one of the threads it is shown (runtime/thread_choice). No model
+    # call.
     choice = None
     if target is None:
         placed = await tp.place_connector(
@@ -1089,7 +1091,7 @@ async def route(pool, caller, msg: Incoming):
             choice = frame_value(surface="connector", platform=caller.platform, candidates=list(placed.choice),
                                  landed={"kind": placed.kind, "ref": placed.ref,
                                          "title": await _title(pool, eid, placed.kind, placed.ref),
-                                         "provisional": placed.provisional})
+                                         "provisional": placed.provisional, "basis": placed.basis})
 
     kind, ref = target
     title = await _title(pool, eid, kind, ref)

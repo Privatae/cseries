@@ -402,8 +402,9 @@ _SELF_AUTH_PREFIXES = ("/api/connector/",)
 #     A bare /mcp is an outside agent's lane (agent_path_ok), not this one;
 #   * the ship proof's browser loads the app under proof with the one-shot
 #     capability for THAT app in X-CSeries-Verify-Cap (proxy.serve_app checks
-#     it against the app id), and the App SDK the page loads first, which is
-#     a public file, only while some verify is live.
+#     it against the app id), and the two scripts the kernel adds to that
+#     page (the App SDK, and an isolated app's frame bootstrap, which every
+#     Host-built app gets), public files, only while some verify is live.
 # Off the runtime's network, or with the variable unset, none of this applies.
 _RUNTIME_NET_ENV = "CSERIES_RUNTIME_NET"
 _RUNTIME_SHAPES = (("/api/applications/", "/source"), ("/api/applications/", "/runtime-log"))
@@ -411,6 +412,9 @@ _HARNESS_CAP_HEADER = "x-cseries-harness-cap"
 _VERIFY_CAP_HEADER = "x-cseries-verify-cap"
 _VERIFY_CAP_PREFIX = "/system-apps/"
 _VERIFY_SDK_PATH = "/js/app-sdk.js"
+# proxy._inject_frame_init: refused here, the proof read "a script the page
+# needs failed" for every isolated app it loaded.
+_VERIFY_FRAME_INIT_PATH = "/js/app-frame-init.js"
 
 
 def runtime_peer(host: str | None) -> bool:
@@ -476,7 +480,7 @@ def runtime_exempt(path: str, method: str, headers) -> bool:
     if cap and method in ("GET", "HEAD"):
         if path.startswith(_VERIFY_CAP_PREFIX):
             return True
-        if path == _VERIFY_SDK_PATH:
+        if path in (_VERIFY_SDK_PATH, _VERIFY_FRAME_INIT_PATH):
             try:
                 from mastercode.runtime.app_verify import verify_cap_is_live
                 return bool(verify_cap_is_live(cap))

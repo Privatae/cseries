@@ -553,7 +553,8 @@ const AppRunner = (() => {
                 // origin (dashboard/base/js/app-frame-init.js): the desktop
                 // never holds it, because every page on the desktop's origin can
                 // read what the shell reads. So the handshake below is for the
-                // SDK-managed apps that stay same-origin (custom) only.
+                // SDK-managed apps that stay same-origin only (none today: custom
+                // apps are isolated too; kept for an older kernel's answer).
                 if (sdkManaged && !isolated) {
                     // The injected SDK gets the per-window token over postMessage,
                     // because the SDK installs its own fetch shim and that shim is

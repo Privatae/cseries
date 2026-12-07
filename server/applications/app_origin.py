@@ -1,7 +1,7 @@
 """One web origin per isolated app.
 
 Every isolated app (proxy.is_isolated: kernel.SDK_MANAGED_APPS plus every
-`community` app) is framed by the desktop from its OWN origin,
+`community` and every Host-built `custom` app) is framed by the desktop from its OWN origin,
 
     apps-<key>-<handle><zone>
 

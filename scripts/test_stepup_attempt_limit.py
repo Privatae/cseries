@@ -600,13 +600,17 @@ try:
     check("the page gets NO Settings token from /launch (minted only on Settings' own origin)",
           _toks["settings"] is None and _delivery["settings"] == "app-origin", _delivery)
     _toks.pop("settings")
+    # Nor a Host-built (custom) app's: it is isolated on its own origin too
+    # (proxy.is_isolated), so a page on the desktop's origin cannot borrow it.
+    check("the page gets NO Host-built (custom) app token from /launch (isolated, own origin)",
+          _toks["hostapp"] is None and _delivery["hostapp"] == "app-origin", _delivery)
+    _toks.pop("hostapp")
     check("the page holds a token for each same-origin app, minted with no token of its own",
           all(_toks.values()), {a: bool(v) for a, v in _toks.items()})
     _targets = {
         "browser": ("/api/vault/user-keys", lambda t: {"user_id": "u9", "pubkey_b64": "AA==", "stepup_code": wrong(t)}),
         "security": ("/api/network/nac/mgmt/resume", lambda t: {"server": "box1", "stepup_code": wrong(t)}),
         "terminal": ("/api/network/nac/mgmt/resume", lambda t: {"server": "box1", "stepup_code": wrong(t)}),
-        "hostapp": ("/api/vault/user-keys", lambda t: {"user_id": "u9", "pubkey_b64": "AA==", "stepup_code": wrong(t)}),
         "circles": ("/api/vault/user-keys", lambda t: {"user_id": "u9", "pubkey_b64": "AA==", "stepup_code": wrong(t)}),
     }
     other = set()

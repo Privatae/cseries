@@ -195,7 +195,8 @@ assert not (STORE_DELISTED_APPS & KERNEL_REQUIRED_APPS), "STORE_DELISTED_APPS ov
 # apps-<key>-<handle><zone> (applications/app_origin.py), so the browser's
 # same-origin policy walls it off from the desktop and from every other app; the
 # frame gets its per-window token on that origin (dashboard/base/js/
-# app-frame-init.js). Every other app stays same-origin on the legacy
+# app-frame-init.js). Community and Host-built (custom) apps are isolated by
+# provenance (proxy.is_isolated). Every other app stays same-origin on the legacy
 # contentWindow token path. Grows one verified app at a time; `settings` is the
 # pilot.
 SDK_MANAGED_APPS: Final[frozenset[str]] = frozenset({

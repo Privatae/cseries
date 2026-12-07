@@ -1437,7 +1437,7 @@ async def desktop_reloads_itself(request: Request) -> dict:
     cross-origin browsers are refused); a call with a token needs
     write:appearance. The shell holds no token that could carry a scope (its
     own is read-only), so a token would not narrow this further: the
-    Host-built apps framed on this origin have the shell's own authority
+    first-party apps framed on this origin have the shell's own authority
     through window.parent and same-origin fetch, and nothing here can tell
     them from the shell. What the route does is bounded for them instead: it
     can only take the worn version OFF, never put one on; only the version

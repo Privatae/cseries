@@ -12,8 +12,9 @@ only stops refusing on the caller's address.
 
   * from inside the runtime network: /api/applications/<id>/source and
     /runtime-log, /mcp carrying a harness capability this Host holds now,
-    /system-apps/ carrying the verify header, and /js/app-sdk.js with a LIVE
-    verify cap reach their handlers;
+    /system-apps/ carrying the verify header, and /js/app-sdk.js and
+    /js/app-frame-init.js (the two scripts the kernel adds to the page under
+    proof) with a LIVE verify cap reach their handlers;
   * the same paths from any other address, or with the variable unset, are
     403, as before; every other path from inside is 403, and so is /mcp
     carrying a harness value this Host does not hold (or no longer holds) or
@@ -67,6 +68,7 @@ app = Starlette(routes=[
     Route("/mcp", reached, methods=["POST", "GET"]),
     Route("/system-apps/{rest:path}", reached, methods=["GET"]),
     Route("/js/app-sdk.js", reached, methods=["GET"]),
+    Route("/js/app-frame-init.js", reached, methods=["GET"]),
     Route("/api/brain/x", reached, methods=["POST"]),
 ])
 app.add_middleware(LocalhostOnlyMiddleware)
@@ -98,6 +100,10 @@ EXEMPT = [
     ("POST", "/mcp", {"X-CSeries-Harness-Cap": HARNESS_CAP}),
     ("GET", "/system-apps/tradebot/index.html", {"X-CSeries-Verify-Cap": "any-value"}),
     ("GET", "/js/app-sdk.js", {"X-CSeries-Verify-Cap": CAP}),
+    # An isolated app's page (every Host-built app's) loads the frame
+    # bootstrap right after the SDK (proxy._inject_frame_init); a 403 there
+    # failed the proof on "a script the page needs failed".
+    ("GET", "/js/app-frame-init.js", {"X-CSeries-Verify-Cap": CAP}),
 ]
 # A bare POST /mcp is not here: it is an outside agent's lane and reaches its
 # own token check from any address (localhost_only.agent_path_ok); only the
@@ -117,6 +123,9 @@ REFUSED_INSIDE = [
     ("POST", "/mcp", {"X-CSeries-Harness-Cap": HARNESS_CAP, "X-CSeries-Internal-Auth": "a-guess"}),
     ("GET", "/system-apps/tradebot/index.html", {}),
     ("GET", "/js/app-sdk.js", {"X-CSeries-Verify-Cap": "not-a-live-cap"}),
+    ("GET", "/js/app-frame-init.js", {"X-CSeries-Verify-Cap": "not-a-live-cap"}),
+    ("GET", "/js/app-frame-init.js", {}),
+    ("GET", "/js/model-picker.js", {"X-CSeries-Verify-Cap": CAP}),
     ("GET", "/api/applications/telegram/other", {}),
     ("GET", "/api/applications/a/b/source", {}),
     ("POST", "/api/brain/x", {"X-CSeries-Harness-Cap": "cap", "X-CSeries-Verify-Cap": CAP}),

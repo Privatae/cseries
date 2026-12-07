@@ -621,13 +621,15 @@ async def install_bundle(
         )
 
     # One origin per isolated app (server/applications/app_origin.py): a
-    # community app is served from apps-<key>-<handle>, the key derived from its
-    # id. Two ids with one key would share an origin and see each other, so a
-    # community app whose key another app on this Host (or in this image)
-    # already holds is refused here. 100-bit keys make this a refusal that is
-    # not expected to fire; routes/applications.py keys_for is the serve-time
-    # half, for an image-baked app that arrives later.
-    if manifest.provenance == "community":
+    # community or Host-built (custom) app is served from apps-<key>-<handle>,
+    # the key derived from its id (proxy.is_isolated). Two ids with one key
+    # would share an origin and see each other, so such an app whose key
+    # another app on this Host (or in this image) already holds is refused
+    # here, at install, instead of installing an app the desktop then will not
+    # open. 100-bit keys make this a refusal that is not expected to fire;
+    # routes/applications.py keys_for is the serve-time half, for an
+    # image-baked app that arrives later.
+    if manifest.provenance in ("community", "custom"):
         await _refuse_origin_key_collision(pool, manifest.id)
 
     # Per-entity premium gate. Runs after signature + tier check

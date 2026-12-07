@@ -80,11 +80,9 @@ def _serialize(app: registry.InstalledApp, origin_keys: dict | None = None) -> d
         #                 Community (published,
         #                 untrusted) apps are ALWAYS isolated — not optional.
         #   sdk_managed — the kernel injected window.CSeriesApp into the app's HTML,
-        #                 so the shell must run the cseries:app-init token handshake
-        #                 with it. TRUE for every isolated app AND for entity-built
-        #                 (`custom`, i.e. Workbench) apps, which stay same-origin.
-        #                 Without this a custom app throws ReferenceError on
-        #                 `await CSeriesApp.ready` — the exact break this pair fixes.
+        #                 TRUE for every isolated app, entity-built (`custom`,
+        #                 i.e. Workbench) apps among them; an isolated frame gets
+        #                 its token on its own origin (app-frame-init.js).
         "isolated": is_isolated(app.id, app.provenance),
         "sdk_managed": is_sdk_managed(app.id, app.provenance),
         # The key in the app's own origin, apps-<key>-<handle>
@@ -311,10 +309,8 @@ async def shell_token(request: Request) -> dict:
     shell's broader-scoped one. Those three are first-party and already have
     full parent-DOM access, so they are not the boundary; community and
     published apps are ALWAYS origin-isolated (proxy.py:380, installer.py:279)
-    and are held out by the XFH check above. Host-built (`custom`) apps are
-    NOT: they are framed same-origin too (proxy.is_isolated), so they reach
-    this route, /launch and window.parent exactly as those three do, and
-    nothing on this side tells them from the shell.
+    and are held out by the XFH check above, and so are Host-built (`custom`)
+    apps, which are origin-isolated as well (proxy.is_isolated).
     """
     _refuse_isolated_origin(request, "shell token")
     _refuse_cross_origin_browser(request, "shell token")
@@ -390,9 +386,10 @@ async def launch_app(app_id: str, request: Request) -> dict:
     # frames it cannot be closed at this layer at all: such a frame shares the
     # shell's origin and cookie and can reach window.parent, so nothing on the
     # server tells its request from the shell's (see shell_token: "NOT A
-    # BOUNDARY AGAINST SAME-ORIGIN APPS"). That includes every Host-built
-    # (`custom`) app: it can launch any same-origin app with no token and hold
-    # that app's token. A header check cannot close it: the frame can make the
+    # BOUNDARY AGAINST SAME-ORIGIN APPS"): such a frame (a first-party app
+    # outside kernel.SDK_MANAGED_APPS; Host-built apps are isolated) can launch
+    # any same-origin app with no token and hold that app's token. A header
+    # check cannot close it: the frame can make the
     # request from the shell's own window (window.parent.fetch, or the shell's
     # launch function), with the shell's Origin, Sec-Fetch-Site, Referer and
     # cookie.
@@ -422,8 +419,8 @@ async def launch_app(app_id: str, request: Request) -> dict:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "kernel secret not loaded")
 
     # An isolated app's token never goes to a browser from here. Every
-    # page on the desktop's origin — the shell, Circles, the Workbench, every
-    # Host-built app — makes the same request with the same headers and can
+    # page on the desktop's origin — the shell, Circles, the Workbench — makes
+    # the same request with the same headers and can
     # read what the shell reads, so a token handed to the shell is a token
     # handed to all of them. The window fetches its own from frame_token, on
     # its own origin. A browser is told by what a page cannot leave off:

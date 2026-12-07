@@ -16,7 +16,7 @@ container holds no session, and write:host_name maps to no capability its
 tools can hold.
 
 Only an app served from its own origin may be on NAME_APP_IDS. A page on the
-desktop's origin (a Host-built app, say) can launch any same-origin app with
+desktop's origin (a first-party app outside the isolated set) can launch any same-origin app with
 no token and be handed that app's token, and the owner's sign-in cookie rides
 along with its requests (routes/applications.launch_app). If a same-origin
 app were allowed here, the Host could rename itself by building an app that

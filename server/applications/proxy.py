@@ -988,39 +988,37 @@ def _app_csp(network: list[str], script_hashes: list[str] | None = None) -> str:
 #       from every other app, plus (community only) the per-app CSP exfil wall.
 #
 # A Workbench-built app declares `provenance: custom` (enforced by the factory
-# ship gate in server/routes/applications.py) and is SDK-MANAGED but NOT
-# origin-isolated. That is a deliberate choice, not an omission:
+# ship gate in server/routes/applications.py) and is isolated like a community
+# app, on its own origin (the per-app CSP wall stays community-only).
 #
-#   * The contract promises the SDK, not an origin. Injecting the SDK is what
-#     makes an app behave as documented; moving its origin is a separate
-#     decision that needs per-app evidence.
-#   * An origin move is not a no-op for an ALREADY-INSTALLED app. localStorage
-#     is per-origin, and so is the router's session cookie that the shell's
-#     session-keeper renews on a 5-minute timer — the keeper runs on the shell
-#     origin only and says so (dashboard/base/js/session-keeper.js). The
-#     SDK_MANAGED_APPS roster was only ever grown one app at a time, after
-#     verifying against the INSTALLED app files that the app kept no
-#     localStorage state (see the comments on that frozenset in kernel.py).
-#     That verification cannot be performed for custom apps: they are built and
-#     installed per entity, on per-entity pod disks, and are in no repo here.
-#     The same standard therefore says do not move them.
-#   * Custom apps are the entity's OWN code, entity-signed. The origin wall
-#     exists for third-party code (`community`), which stays isolated.
+# It used to stay same-origin with the desktop, so that an installed app's
+# browser storage (localStorage, per origin) would not reset. That left any
+# Host-built page able to drive the desktop through window.parent: have the
+# shell launch one of the owner's windows and use its token, or ask the
+# person for a passkey tap or a code for a request the page chose, which the
+# server cannot tell from the person's own window. Origins of their own close
+# that. The storage cost is bounded: the build contract every Workbench build
+# passes (build_contract.validate_build, enforced at ship) has refused
+# localStorage/sessionStorage and window.parent since 2026-06-17, and the
+# durable per-app store is CSeriesApp.storage, on the Host, which an origin
+# move does not touch.
 #
-# To give a further app the SDK + token WITHOUT moving its origin (the safe
-# order for any first-party app that is framed same-origin today: get it a
-# scoped token first, gate its routes second), widen is_sdk_managed alone and
-# leave is_isolated untouched.
+# To give a further first-party app the SDK + token WITHOUT moving its origin,
+# widen is_sdk_managed alone and leave is_isolated untouched.
+
+
 def is_isolated(app_id: str, provenance: str) -> bool:
     """Is this app served cross-origin from its own `apps-<key>-<handle>`
-    origin, and, for a community app, behind the per-app CSP wall?"""
-    return app_id in SDK_MANAGED_APPS or provenance == "community"
+    origin (and, for a community app, behind the per-app CSP wall)? The
+    first-party apps on the kernel roster, and every app whose code the
+    platform did not ship: community (published) and custom (Host-built)."""
+    return app_id in SDK_MANAGED_APPS or provenance in ("community", "custom")
 
 
 def is_sdk_managed(app_id: str, provenance: str) -> bool:
     """Does this app get `window.CSeriesApp` injected + the shell's token
-    handshake? Every isolated app, PLUS entity-built (`custom`) apps, which
-    stay same-origin. Widening this does NOT move any app's origin."""
+    handshake? Every isolated app (custom apps among them). Widening this
+    does NOT move any app's origin."""
     return is_isolated(app_id, provenance) or provenance == "custom"
 
 
@@ -1036,8 +1034,7 @@ def _serve_static(install_dir: Path, path: str, app_id: str = "") -> Response:
     # _asset_cache_control); everything else stays no-store.
     if target.suffix.lower() in (".html", ".htm"):
         provenance, network, strict_inline = _app_meta(install_dir)
-        # SDK injection follows is_sdk_managed, NOT is_isolated (see above): every
-        # isolated app plus entity-built (custom) apps, which stay same-origin.
+        # SDK injection follows is_sdk_managed, NOT is_isolated (see above).
         # Community (published, untrusted) apps are ALWAYS both — SDK-injected and
         # served with the per-app CSP exfil wall — regardless of the managed
         # roster. First-party isolated apps stay on the kernel roster.

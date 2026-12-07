@@ -242,9 +242,9 @@ async def consume_counter(pool, counter: int) -> bool:
 # What that does NOT cover, stated as far as it holds: a record is chosen by
 # the token a request carries, and a page on the shell's own origin can carry
 # the token of one of the owner's own windows. Every app framed same-origin is
-# such a page: the first-party apps outside kernel.SDK_MANAGED_APPS and every
-# Host-built (`custom`) app (proxy.is_isolated; app-runner.js frames them with
-# allow-same-origin). Sending no token does not reach the owner's record:
+# such a page: the first-party apps outside kernel.SDK_MANAGED_APPS. Host-built
+# (`custom`) apps are on origins of their own (proxy.is_isolated), so none of
+# their pages is one. Sending no token does not reach the owner's record:
 # every route that takes a code requires an app token with a write: or
 # resolve:decision scope (requires_permission), so a request with none gets a
 # 401 before verify_stepup runs, and the shell's own token (SHELL_SCOPES,
@@ -263,9 +263,8 @@ async def consume_counter(pool, counter: int) -> bool:
 # guesses a day on that record to the apps' 33. /launch cannot tell such a
 # page from the shell: its request is the shell's, from the shell's own window
 # if it likes (routes/applications.py launch_app, C-2). Only serving those
-# windows and Host-built apps from origins of their own would; proxy.is_isolated
-# leaves Host-built apps out on purpose (per-origin storage and session
-# cookie). The entity's own workload is not among the callers this can stop
+# windows from origins of their own would; the pages that can do this are the
+# platform's own first-party code. The entity's own workload is not among the callers this can stop
 # either: it can write these rows directly, and mint any app's token (see
 # the module docstring).
 _TOTP_FAILURES_ID = "nac_stepup_failures"

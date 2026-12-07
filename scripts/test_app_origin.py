@@ -421,6 +421,9 @@ check("the token middleware reads the header only (no cookie read left)",
       and "token_str = request.headers.get(HEADER_NAME)\n" in mw_src)
 
 from server.applications import proxy  # noqa: E402
+check("proxy.is_isolated: Host-built (custom) and community apps are on origins of their own",
+      proxy.is_isolated("my-tool", "custom") and proxy.is_isolated("national-weather", "community")
+      and not proxy.is_isolated("circles", "standard"))
 
 
 async def _secret(_pool):
@@ -458,7 +461,12 @@ for (app_id, isolated, host, rest, want) in (
         ("settings", True, DESKTOP, "index.html", ao.REFUSE),
         ("sites", True, DESKTOP, "icon.svg", ao.IMAGE),
         ("circles", False, DESKTOP, "index.html", ao.SERVE),
-        ("my-tool", False, DESKTOP, "app.js", ao.SERVE),
+        # A Host-built (custom) app is isolated: on the desktop's origin only its
+        # icons, its pages on its own origin.
+        ("my-tool", True, DESKTOP, "app.js", ao.REFUSE),
+        ("my-tool", True, DESKTOP, "index.html", ao.REFUSE),
+        ("my-tool", True, DESKTOP, "icon.png", ao.IMAGE),
+        ("my-tool", True, app_host("my-tool"), "index.html", ao.SERVE),
         ("national-weather", True, app_host("national-weather"), "index.html", ao.SERVE),
         ("national-weather", True, ST, "index.html", ao.REFUSE),
         ("national-weather", True, ST, "icon.png", ao.IMAGE),
@@ -609,6 +617,13 @@ try:
           json.dumps(body)[:200])
     code, body = call(routes.launch_app, "national-weather", FakeReq(DESKTOP, same_origin(DESKTOP)))
     check("... the same for a community app", code == 200 and body.get("token") is None, f"{code} {body}")
+    # A Host-built app's page could drive the desktop through window.parent
+    # while it ran on the desktop's origin; on its own origin it cannot, and
+    # the desktop never holds its token.
+    code, body = call(routes.launch_app, "my-tool", FakeReq(DESKTOP, same_origin(DESKTOP)))
+    check("... and for a Host-built (custom) app",
+          code == 200 and body.get("token") is None and body.get("token_delivery") == "app-origin",
+          f"{code} {body}")
     code, body = call(routes.launch_app, "settings", FakeReq(DESKTOP, {"origin": f"http://{DESKTOP}:{PORT}"}))
     check("... Origin alone (a browser without Fetch Metadata) is a browser too",
           code == 200 and body.get("token") is None, f"{code} {body}")
@@ -659,8 +674,9 @@ try:
     check("an isolated app is serialised with its origin key",
           ser["settings"]["origin_key"] == K and ser["national-weather"]["origin_key"]
           == ao.origin_key("national-weather"))
-    check("a same-origin app has no origin key",
-          ser["circles"]["origin_key"] is None and ser["my-tool"]["origin_key"] is None)
+    check("a Host-built (custom) app is isolated and serialised with its own key",
+          ser["my-tool"]["isolated"] is True and ser["my-tool"]["origin_key"] == ao.origin_key("my-tool"))
+    check("a same-origin app has no origin key", ser["circles"]["origin_key"] is None)
     check("no key table, no key (fail closed)", routes._serialize(APPS["settings"])["origin_key"] is None)
 
     # 7. collisions — forced, since 100-bit keys never collide by chance.
@@ -726,9 +742,14 @@ finally:
     registry.get, registry.list_active, brain_service._pool, routes.load_manifest = real
 
 inst_src = (ROOT / "server" / "applications" / "installer.py").read_text()
-check("install_bundle runs the collision refusal for community apps",
-      'if manifest.provenance == "community":\n        await _refuse_origin_key_collision(pool, manifest.id)'
+check("install_bundle runs the collision refusal for community and Host-built (custom) apps",
+      'if manifest.provenance in ("community", "custom"):\n        await _refuse_origin_key_collision(pool, manifest.id)'
       in inst_src)
+# Every provenance the collision refusal covers is one proxy.is_isolated serves
+# from its own origin, and every isolated provenance is covered.
+check("... which are exactly the provenances served from an origin of their own",
+      all(proxy.is_isolated("an-app-not-on-the-roster", p) == (p in ("community", "custom"))
+          for p in ("community", "custom", "standard", "native")))
 
 # ── 8. the desktop's half, run in node ───────────────────────────────────
 node = shutil.which("node")

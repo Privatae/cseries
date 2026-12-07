@@ -399,3 +399,90 @@ test('stop, start, status, and uninstall --delete-data', async () => {
   assert.ok(!fs.existsSync(m.stateDirs['/root/.config/privatae-bastion']), 'no pairings, keys or audit log');
   for (const f of [p.state, p.log, p.installLog, p.downloads, p.tools, p.lima, p.hostCa]) assert.ok(!fs.existsSync(f), `${f} is removed`);
 });
+
+// systemd's reading of one Exec line, as far as the units here use it: words
+// split on blanks, '...' literal, "..." with \\ and \" escapes, then %% and $$
+// each one character.
+function execWords(line) {
+  const words = [];
+  let i = 0;
+  while (i < line.length) {
+    while (line[i] === ' ') i++;
+    if (i >= line.length) break;
+    let w = '';
+    while (i < line.length && line[i] !== ' ') {
+      const q = line[i];
+      if (q === '\'' || q === '"') {
+        i++;
+        while (line[i] !== q) {
+          if (i >= line.length) throw new Error(`unterminated quote in ${line}`);
+          if (q === '"' && line[i] === '\\') i++;
+          w += line[i++];
+        }
+        i++;
+      } else {
+        w += line[i++];
+      }
+    }
+    words.push(w.replace(/%%/g, '%').replace(/\$\$/g, '$'));
+  }
+  return words;
+}
+
+test('the login unit stops only a VM it runs itself: never one npx cseries started outside it', () => {
+  const { spawnSync } = require('node:child_process');
+  const root = tmpdir();
+  // A path with a blank and a double quote in it, to show no quoting of it
+  // reaches the shell.
+  const pp = { join: path.posix.join, tools: path.join(root, 'my "tools"'), lima: path.join(root, 'lima') };
+  const exe = lima.limactlPath({ paths: pp });
+  const calls = path.join(root, 'calls');
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`, { mode: 0o755 });
+
+  const unit = lima.userUnit({ paths: pp });
+  const stop = /^ExecStop=(.*)$/m.exec(unit)[1];
+  const argv = execWords(stop);
+  assert.equal(argv[0], '/bin/sh');
+  assert.equal(argv[3], exe, 'limactl rides as its own word, its path intact');
+  const runStop = (env) => spawnSync(argv[0], argv.slice(1), { env: { PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8' });
+
+  // The main process exited on its own ("already running"): systemd unsets
+  // MAINPID, and the VM someone else started keeps running.
+  let r = runStop({});
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!fs.existsSync(calls), 'no limactl stop for a VM the unit does not run');
+  r = runStop({ MAINPID: '' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!fs.existsSync(calls));
+
+  // The unit's limactl still supervises the VM (logout, systemctl --user
+  // stop): the VM is stopped, the way it always was.
+  r = runStop({ MAINPID: '4242' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['--tty=false stop cseries']);
+
+  // ExecStart is unchanged: the unit still runs the VM in the foreground.
+  assert.deepEqual(execWords(/^ExecStart=(.*)$/m.exec(unit)[1]), [exe, '--tty=false', 'start', '--foreground', 'cseries']);
+});
+
+test('npx cseries start brings an older login unit to this release\'s before starting the VM outside it', async () => {
+  const { m, p } = machineFor('linux', { qemu: true });
+  assert.equal((await run([], m, p)).code, 0);
+  // An install from before the guard: its unit's ExecStop stops the VM unguarded.
+  const old = lima.userUnit({ paths: p }).replace(/^ExecStop=.*$/m, `ExecStop="${lima.limactlPath({ paths: p })}" --tty=false stop cseries`);
+  fs.writeFileSync(p.autostart, old);
+  assert.equal((await run(['stop'], m, p)).code, 0);
+  const before = m.userUnits.length;
+  const r = await run(['start'], m, p);
+  assert.equal(r.code, 0, r.out.errText());
+  assert.equal(m.instance.status, 'Running');
+  assert.equal(fs.readFileSync(p.autostart, 'utf8'), lima.userUnit({ paths: p }), 'the unit is this release\'s');
+  assert.deepEqual(m.userUnits.slice(before), ['daemon-reload'], 'reloaded, not enabled again');
+
+  // No login unit (the person turned it off): start makes none.
+  fs.rmSync(p.autostart);
+  assert.equal((await run(['stop'], m, p)).code, 0);
+  assert.equal((await run(['start'], m, p)).code, 0);
+  assert.ok(!fs.existsSync(p.autostart));
+});

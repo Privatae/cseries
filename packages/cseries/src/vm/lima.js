@@ -445,6 +445,19 @@ function sdq(s) {
   return `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 }
 
+// The user unit's ExecStop stops only a VM the unit itself runs. In per-user
+// mode npx cseries starts the VM outside the unit (startGuest, limaStart), so
+// the user manager can later start the unit with the VM already running: its
+// limactl start --foreground says "already running" and exits at once, and
+// systemd runs ExecStop after a main process that exited on its own. An
+// unguarded limactl stop there powered the person's Host off (seen
+// 2026-10-22). systemd leaves $MAINPID unset for ExecStop once the
+// main process has exited, and sets it while the unit's limactl still
+// supervises the VM (logout, systemctl --user stop): only then is it stopped.
+// The limactl path rides as $0 so no quoting of it enters the script; $$ is
+// systemd's escape for one $.
+const USER_STOP_GUARD = '\'[ -n "$$MAINPID" ] || exit 0; exec "$$0" "$$@"\'';
+
 function userUnit(ctx) {
   const exe = sdq(limactlPath(ctx));
   return [
@@ -455,7 +468,7 @@ function userUnit(ctx) {
     'Type=simple',
     `Environment=${sdq(`LIMA_HOME=${ctx.paths.lima}`)}`,
     `ExecStart=${exe} --tty=false start --foreground ${INSTANCE}`,
-    `ExecStop=${exe} --tty=false stop ${INSTANCE}`,
+    `ExecStop=/bin/sh -c ${USER_STOP_GUARD} ${exe} --tty=false stop ${INSTANCE}`,
     'TimeoutStopSec=120',
     '',
     '[Install]',
@@ -484,6 +497,32 @@ async function enableUserUnit(ctx, uid) {
   if (!/^\d+$/.test(String(uid)) || !fs.existsSync(path.posix.join(run, 'bus'))) return first;
   const again = await go({ XDG_RUNTIME_DIR: run, DBUS_SESSION_BUS_ADDRESS: `unix:path=${run}/bus` });
   return again.code === 0 ? again : first;
+}
+
+// The login unit, where there is one, brought to this release's before the
+// VM is started outside it: npx cseries start does that and never reaches
+// setAutostart, so an install made before this guard kept the unit whose
+// ExecStop powered that VM off at the next login. Only rewritten and
+// reloaded, never enabled: a unit the person disabled stays disabled. A
+// user manager that does not answer reads the file when it next starts.
+async function refreshUserUnit(ctx) {
+  const file = ctx.paths.autostart;
+  let have;
+  try {
+    have = fs.readFileSync(file, 'utf8');
+  } catch {
+    return; // not set to start at login
+  }
+  const want = userUnit(ctx);
+  if (have === want) return;
+  fs.writeFileSync(`${file}.new`, want);
+  fs.renameSync(`${file}.new`, file);
+  const reload = await systemctlUser(ctx, ['daemon-reload']);
+  if (reload.code === 0) return;
+  const { uid } = await facts(ctx);
+  const run = path.posix.join(ctx.userRunDir || '/run/user', String(uid));
+  if (!/^\d+$/.test(String(uid)) || !fs.existsSync(path.posix.join(run, 'bus'))) return;
+  await systemctlUser(ctx, ['daemon-reload'], { XDG_RUNTIME_DIR: run, DBUS_SESSION_BUS_ADDRESS: `unix:path=${run}/bus` });
 }
 
 // What `systemctl --user enable` writes for WantedBy=default.target: a link
@@ -658,6 +697,7 @@ function driver(platform) {
         if (!i || i.status !== 'Running') await startMachineGuest(ctx, this, first);
         if (first) ctx.state.set(FIRST_START, undefined);
       } else if (!i || i.status !== 'Running') {
+        if (platform === 'linux') await refreshUserUnit(ctx);
         const first = Boolean(ctx.state && ctx.state.get(FIRST_START));
         const status = ctx.out.status(first ? 'Starting the VM (the first start takes a minute or two)' : 'Starting the VM');
         const r = await limaStart(ctx);

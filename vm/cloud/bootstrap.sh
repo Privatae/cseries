@@ -4,6 +4,7 @@
 #
 #   bootstrap.sh          set the box up from /etc/cseries-cloud/bootstrap.json
 #   bootstrap.sh seal     close the provisioner's way in; its last command
+#   bootstrap.sh packages print the Debian packages a box of this release needs
 #
 # Running it again finishes what an earlier run left undone. It prints ONE
 # JSON line on stdout (the result cseries-cloud-bootstrap describes);
@@ -29,6 +30,15 @@ die() {
 }
 say() { printf 'bootstrap.sh: %s\n' "$*" >&2; }
 
+# The release's package list, one a line, and nothing else: the updater
+# (cseries-cloud-update) reads it from the release it installs, so a box
+# bootstrapped by an older release gets what a newer one adds.
+if [ "${1:-}" = packages ]; then
+    # shellcheck disable=SC2086 # the list is words
+    printf '%s\n' $PACKAGES
+    exit 0
+fi
+
 [ "$(id -u)" = 0 ] || die start "run bootstrap.sh as root"
 case "${1:-}" in
     seal)
@@ -36,7 +46,7 @@ case "${1:-}" in
         ;;
     "") ;;
     *)
-        echo "usage: bootstrap.sh [seal]" >&2
+        echo "usage: bootstrap.sh [seal | packages]" >&2
         exit 2
         ;;
 esac

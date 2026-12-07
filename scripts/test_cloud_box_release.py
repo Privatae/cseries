@@ -1090,6 +1090,120 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r.returncode == 7 and os.path.join(lib, "cseries_cloud.py") in r.stdout,
           "the updater in an unpacked tree loads that tree's library", (r.returncode, r.stdout, r.stderr[-300:]))
 
+# A box bootstrapped by an older release gets the packages a newer
+# one adds (cryptsetup-bin, uidmap, passt came after the first release).
+BOOTSTRAP = os.path.join(ROOT, "vm/cloud/bootstrap.sh")
+r = subprocess.run(["/bin/sh", BOOTSTRAP, "packages"], capture_output=True, text=True, timeout=30, check=False)
+listed = r.stdout.split()
+check(r.returncode == 0 and {"cryptsetup-bin", "uidmap", "passt", "podman"} <= set(listed)
+      and all(up.PACKAGE_NAME.match(n) for n in listed) and r.stdout == "".join(n + "\n" for n in listed),
+      "bootstrap.sh packages prints its package list, one a line, without root", (r.returncode, r.stdout[:200], r.stderr[-200:]))
+
+
+class Apt:
+    """dpkg-query and apt-get as a box would answer them; the release's own
+    bootstrap.sh really runs."""
+
+    def __init__(self, installed, fail_install=False):
+        self.installed = set(installed)
+        self.fail_install = fail_install
+        self.calls = []
+
+    def __call__(self, argv, check=True):
+        if argv[0] == "/bin/sh":
+            return up._package_cmd(argv, check=check)
+        self.calls.append(argv)
+        if argv[0] == "dpkg-query":
+            return "".join(f"{n} installed\n" for n in argv[3:] if n in self.installed)
+        if argv[0] == "apt-get" and "install" in argv:
+            if self.fail_install:
+                raise cc.CloudError("apt-get install exited 100: E: Unable to locate package passt")
+            self.installed |= set(argv[argv.index("--no-install-recommends") + 1:])
+        return ""
+
+    def apt(self):
+        return [c for c in self.calls if c[0] == "apt-get"]
+
+
+with open(BOOTSTRAP, "rb") as f:
+    real_bootstrap = f.read()
+
+
+def with_bootstrap(data):
+    return lambda t: add_file(t, "bootstrap.sh", data)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    box = Box(tmp)
+    old_box = [n for n in listed if n not in ("cryptsetup-bin", "uidmap", "passt")]
+    apt = Apt(old_box)
+    box.u.package_cmd = apt
+    m = box.offer("0.2.0", tgz=overlay_tgz("0.2.0", "new\n", with_bootstrap(real_bootstrap)))
+    box.publish(m)
+    st = box.u.run()
+    check(st["result"] == "updated" and st["version"] == "0.2.0" and box.demo() == "new\n",
+          "a release whose packages the box lacks is installed", st)
+    installs = [c for c in apt.apt() if "install" in c]
+    check(len(installs) == 1 and installs[0][-3:] == ["uidmap", "passt", "cryptsetup-bin"]
+          and any("update" in c for c in apt.apt()),
+          "apt-get update, then install of exactly the packages the box lacked", apt.apt())
+    check(all(c[1:3] == ["-o", f"DPkg::Lock::Timeout={up.DPKG_LOCK_WAIT_S}"] for c in apt.apt()),
+          "apt waits for the dpkg lock instead of failing at once", apt.apt())
+    check(installs and all("--no-remove" in c for c in installs),
+          "the install never removes a package (apt aborts instead)", installs)
+    check(st.get("packages") == ["uidmap", "passt", "cryptsetup-bin"], "update.json names them", st)
+
+    apt.calls.clear()
+    m = box.offer("0.2.1", tgz=overlay_tgz("0.2.1", "newer\n", with_bootstrap(real_bootstrap)))
+    box.publish(m)
+    st = box.u.run()
+    check(st["result"] == "updated" and not apt.apt() and st.get("packages") is None,
+          "a box that has every package runs no apt", (st, apt.calls))
+
+with tempfile.TemporaryDirectory() as tmp:
+    box = Box(tmp)
+    apt = Apt([], fail_install=True)
+    box.u.package_cmd = apt
+    m = box.offer("0.2.0", tgz=overlay_tgz("0.2.0", "new\n", with_bootstrap(real_bootstrap)))
+    box.publish(m)
+    st = box.u.run()
+    check(st["result"] == "refused" and "packages could not be installed" in (st.get("error") or "")
+          and st["version"] == "0.1.0" and box.demo() == "old\n" and "0.2.0" not in box.image()
+          and not st.get("held") and not box.calls,
+          "packages apt cannot install: the release is refused, nothing of it installed, no hold", (st, box.calls))
+    apt.fail_install = False
+    st = box.u.run()
+    check(st["result"] == "updated" and st["version"] == "0.2.0", "the next run tries again and installs it", st)
+
+with tempfile.TemporaryDirectory() as tmp:
+    box = Box(tmp)
+    apt = Apt([])
+    box.u.package_cmd = apt
+    evil = b'#!/bin/sh\n[ "$1" = packages ] && printf "podman\\n-oAPT::Update::Pre-Invoke::=touch\\n"\n'
+    m = box.offer("0.2.0", tgz=overlay_tgz("0.2.0", "new\n", with_bootstrap(evil)))
+    box.publish(m)
+    st = box.u.run()
+    check(st["result"] == "refused" and "not Debian package names" in (st.get("error") or "")
+          and not apt.calls and box.demo() == "old\n",
+          "a list naming something that is not a package name is refused before apt runs", (st, apt.calls))
+
+# apt-get install reads "name-" as "remove name": such a word never passes,
+# while real names ending in "+" (g++) do.
+check(not up.PACKAGE_NAME.match("podman-") and up.PACKAGE_NAME.match("g++")
+      and up.PACKAGE_NAME.match("libstdc++6") and not up.PACKAGE_NAME.match("a"),
+      "a package name never ends in '-'", up.PACKAGE_NAME.pattern)
+with tempfile.TemporaryDirectory() as tmp:
+    box = Box(tmp)
+    apt = Apt([])
+    box.u.package_cmd = apt
+    evil = b'#!/bin/sh\n[ "$1" = packages ] && printf "podman\\npodman-\\n"\n'
+    m = box.offer("0.2.0", tgz=overlay_tgz("0.2.0", "new\n", with_bootstrap(evil)))
+    box.publish(m)
+    st = box.u.run()
+    check(st["result"] == "refused" and "not Debian package names" in (st.get("error") or "")
+          and not apt.calls and box.demo() == "old\n",
+          "a list naming 'podman-' (apt: remove podman) is refused before apt runs", (st, apt.calls))
+
 import yaml  # noqa: E402
 
 with open(os.path.join(ROOT, ".github/workflows/release.yml")) as f:

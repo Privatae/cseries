@@ -18,6 +18,11 @@
    say) holds for that release itself. A box updating in place from an
    updater without this step installs that release with its old updater's
    rules, and has the hand-over from the release after.
+   Before anything of it is installed, the Debian packages the release's
+   bootstrap.sh lists (bootstrap.sh packages) that this box lacks are
+   installed: a box bootstrapped by an older release gets what a newer one
+   added. If apt cannot install them, the release is not installed (refused,
+   nothing changed) and the next run tries again.
    The release installs its overlay. A unit the previous overlay
    shipped and this one does not is stopped, disabled and its file removed;
    a unit this one adds is enabled, and started when the next boot would
@@ -46,6 +51,7 @@ import grp
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -60,6 +66,13 @@ import cseries_cloud as cc  # noqa: E402
 
 GUEST = "/usr/local/bin/cseries-guest"
 BASTION_UNIT = "privatae-bastion.service"
+# A Debian package name (Debian Policy 5.6.1): what bootstrap.sh packages may
+# print, and all that ever reaches apt-get's command line. Never one ending
+# in "-": apt-get install reads "name-" as "remove name".
+PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9+.-]*[a-z0-9+]\Z")
+# apt waits this long for the dpkg lock (unattended-upgrades runs daily too)
+# rather than failing at once.
+DPKG_LOCK_WAIT_S = 600
 # How long a release this box rolled back waits before it is tried again.
 HOLD_AFTER_ROLLBACK_S = 7 * 86400
 
@@ -72,12 +85,19 @@ def _systemctl(*args):
     return cc.run(["systemctl", *args])
 
 
+def _package_cmd(argv, check=True):
+    """dpkg-query / apt-get / the release's bootstrap.sh, non-interactive."""
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+    return cc.run(argv, check=check, env=env, timeout=1800)
+
+
 class Updater:
     def __init__(self, paths, cfg, keys=cc.RELEASE_KEYS, fetch=cc.fetch,
                  fetch_to_file=cc.fetch_to_file, guest=GUEST, systemctl=_systemctl,
                  health_timeout=300, health_every=3.0, bastion_wait=10.0, now=time.time,
-                 gids=None, hand_over=None):
+                 gids=None, hand_over=None, package_cmd=_package_cmd):
         self.paths = paths
+        self.package_cmd = package_cmd
         self.cfg = cfg
         self.keys = tuple(keys)
         self.fetch = fetch
@@ -180,6 +200,43 @@ class Updater:
         os.replace(tmp, dest)
         os.unlink(tgz)
         return dest
+
+    def release_packages(self, tree):
+        """The Debian packages the release in tree needs: its bootstrap.sh,
+        asked with `packages`. None when the tree has no bootstrap.sh (every
+        release build-overlay.sh makes has one)."""
+        script = os.path.join(tree, "bootstrap.sh")
+        if not os.path.isfile(script):
+            return None
+        names = self.package_cmd(["/bin/sh", script, "packages"]).split()
+        bad = [n for n in names if not PACKAGE_NAME.match(n)]
+        if bad or not names:
+            raise cc.CloudError(f"the release's bootstrap.sh lists no packages, or names that are not "
+                                f"Debian package names: {bad[:3]}")
+        return names
+
+    def ensure_packages(self, tree):
+        """Install the release's packages this box lacks; returns their names.
+        Nothing is removed: a package a release drops stays (bootstrap never
+        removes one either)."""
+        names = self.release_packages(tree)
+        if names is None:
+            log(f"the release in {tree} has no bootstrap.sh; no packages to check")
+            return []
+        out = self.package_cmd(["dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\\n", *names],
+                               check=False)
+        have = {p for p, _, s in (ln.partition(" ") for ln in out.splitlines()) if s.strip() == "installed"}
+        missing = [n for n in names if n not in have]
+        if not missing:
+            return []
+        log(f"installing the release's packages this box lacks: {' '.join(missing)}")
+        lock = f"DPkg::Lock::Timeout={DPKG_LOCK_WAIT_S}"
+        self.package_cmd(["apt-get", "-o", lock, "update", "-qq"])
+        # --no-remove: apt aborts rather than remove anything (a new package
+        # that conflicts with an installed one), so the release is refused.
+        self.package_cmd(["apt-get", "-o", lock, "install", "-y", "-qq", "--no-remove",
+                          "--no-install-recommends", *missing])
+        return missing
 
     def install_overlay(self, tree, backup=None, prev_tree=None, units=None):
         """Install the overlay tree, reload what reads its files, then (with
@@ -348,6 +405,15 @@ class Updater:
         if self.hand_over is not None:
             # The release's own updater installs it (module docstring, 3).
             self.hand_over(tree)
+        # The packages first: nothing of the release is in place yet, so a
+        # failure here leaves the box as it was, and the next run tries again
+        # (apt's mirror or lock can be passing; no hold).
+        try:
+            packages = self.ensure_packages(tree)
+        except (cc.CloudError, OSError, subprocess.SubprocessError) as e:
+            err = f"the release's packages could not be installed: {e}"
+            log(f"refused: {err}")
+            return self.record(result="refused", error=err, offered=new)
         # What every file the new overlay writes held before it, so a rollback
         # puts back exactly that: a file the release added goes away, and one
         # it replaced that the previous overlay never named comes back.
@@ -367,7 +433,7 @@ class Updater:
                                rollback=back,
                                held={"version": new, "manifest_sha256": signed, "at": self.now()})
         self.record(version=new, overlay_version=new, result="updated", error=None, offered=new,
-                    rollback=None, held=None, units=units or None)
+                    rollback=None, held=None, units=units or None, packages=packages or None)
         b = self.ensure_bastion(manifest["bastion"]["min_version"])
         return self.record(bastion=b)
 

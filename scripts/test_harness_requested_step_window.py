@@ -218,12 +218,20 @@ def main() -> int:
     # interpreter starts left about 3 s of slack, and under the parallel
     # pre-merge gate that slack ran out (it failed inside the full
     # gate on two unrelated trees, passed alone on both).
+    # Between opencode marking the step completed in its database and printing
+    # it, the run is in no step, and its last printed event is 6 s old, past
+    # the 3 s progress window. The busy second here holds that gap open: the
+    # step's last sighting in the database is progress, so it is not a stall.
+    # (Under load the gap was the writer's interpreter exit, and the watchdog
+    # sometimes polled inside it.)
     final, el = run("opencode-long", 'echo \'{"type":"step_start","sessionID":"ses_A"}\'\n'
                     "echo TEXT\n" + writer.format(status="running", ms=20000) + "\n"
                     + spin.format(s=6) + "\n" + writer.format(status="completed", ms=20000)
-                    + "\necho TOOL_RESULT\necho TEXT\nexit 0\n", spec_id="opencode")
+                    + "\n" + spin.format(s=1) + "\necho TOOL_RESULT\necho TEXT\nexit 0\n",
+                    spec_id="opencode")
     check("a busy 6 s opencode step that asked for 20 s (invisible in its output) "
-          "completes", final.get("state") == "complete" and final.get("ok") is True,
+          "completes, with a busy second before opencode prints it",
+          final.get("state") == "complete" and final.get("ok") is True,
           f"{final.get('state')} {final.get('error')!r} el={el:.1f}")
     final, el = run("opencode-spin", 'echo \'{"type":"step_start","sessionID":"ses_A"}\'\n'
                     "echo TEXT\n" + writer.format(status="running", ms=9000) + "\n"

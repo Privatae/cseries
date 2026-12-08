@@ -5674,6 +5674,18 @@ def _harness_stub_active() -> bool:
     )
 
 
+# The stub's holds, by name (`STUB-HOLD <name>` in a brief, smoke only): a held
+# run sets "reached" once its worktree is made, and waits for "go", which the
+# gate in this same process sets. The gate orders parallel runs by these
+# events, never by a sleep (scripts/test_parallel_builds_db.py).
+_STUB_HOLDS: dict = {}
+_STUB_HOLD_MAX_S = 120.0
+
+
+def stub_hold(name: str) -> dict:
+    return _STUB_HOLDS.setdefault(name, {"reached": asyncio.Event(), "go": asyncio.Event()})
+
+
 def _stub_harness_build(worktree: Path, prompt: str) -> dict:
     """Deterministic, build-contract-clean app written into the worktree — no
     pod, no model. Smoke-only (see _harness_stub_active).
@@ -6650,21 +6662,34 @@ async def run_single_harness_build(
     _rediffed = False      # the host re-diffed the run right after it (below)
     if stub:
         await _act("stub harness building (smoke)")
-        # `STUB-SLEEP <seconds>` in the brief holds this run open, so the gate
-        # can watch one parallel phase land while another is still building.
-        _nap = re.search(r"^STUB-SLEEP (\d+(?:\.\d+)?)$", prompt, re.M)
-        if _nap:
-            await asyncio.sleep(min(float(_nap.group(1)), 30.0))
-        await _record_sent_prompt(session_dir, harness, prompt)
-        result = _stub_harness_build(worktree, prompt)
-        # The stub runs the phase's declared acceptance too, the
-        # way the pod's /check does — locally, in the worktree, one command at
-        # a time — and returns the SAME envelope. Without this the hermetic
-        # gate could never reach 'complete' or 'failed' through acceptance, and
-        # the whole v124 chain (auto-advance, plan-complete, the seeded retry)
-        # sat untested while its input was silently None on every build.
-        if acceptance and result.get("ok"):
-            result["acceptance"] = _stub_run_acceptance(worktree, acceptance)
+        # `STUB-HOLD <name>` in the brief holds this run, its worktree made and
+        # nothing written yet, until the gate releases <name> (stub_hold), so
+        # the gate can land one parallel phase while another is still building.
+        _hold = re.search(r"^STUB-HOLD (\S+)$", prompt, re.M)
+        result = None
+        if _hold:
+            _held = stub_hold(_hold.group(1))
+            _held["reached"].set()
+            # A gate that never releases it fails this run, never hangs it,
+            # and the run's error names the hold (a bare TimeoutError left
+            # the row's error as "pool build failed: " and nothing more).
+            try:
+                await asyncio.wait_for(_held["go"].wait(), _STUB_HOLD_MAX_S)
+            except asyncio.TimeoutError:
+                result = {"ok": False, "harness": harness,
+                          "error": f"stub hold {_hold.group(1)!r} was not released "
+                                   f"within {_STUB_HOLD_MAX_S:.0f} s"}
+        if result is None:
+            await _record_sent_prompt(session_dir, harness, prompt)
+            result = _stub_harness_build(worktree, prompt)
+            # The stub runs the phase's declared acceptance too, the
+            # way the pod's /check does — locally, in the worktree, one command at
+            # a time — and returns the SAME envelope. Without this the hermetic
+            # gate could never reach 'complete' or 'failed' through acceptance, and
+            # the whole v124 chain (auto-advance, plan-complete, the seeded retry)
+            # sat untested while its input was silently None on every build.
+            if acceptance and result.get("ok"):
+                result["acceptance"] = _stub_run_acceptance(worktree, acceptance)
     else:
         await _act(f"waking {harness} pod on the harness pool")
         started = time.time()

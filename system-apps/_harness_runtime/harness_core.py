@@ -2588,6 +2588,16 @@ def _make_watched_run(spec: HarnessSpec, stream_flags: bool = True):
                                         # call's request is (requested_step_seconds).
                                         if tool_step_max_s:
                                             step_req = min(step_req, tool_step_max_s)
+                                        # The running row is opencode's own
+                                        # record of a tool step, so it counts
+                                        # as a tool event: progress counts
+                                        # from the last sighting. Without
+                                        # this, a step longer than the
+                                        # progress window was stopped as
+                                        # stalled in the moment between
+                                        # opencode marking it completed and
+                                        # printing it.
+                                        last_event[0] = max(last_event[0], now)
                                 # Also when a reported step is open but asked for
                                 # no timeout (grok >= 1.0 prints tool events, and
                                 # carries no readable request): its command still

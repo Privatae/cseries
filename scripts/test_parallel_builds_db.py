@@ -6,8 +6,10 @@ Drives the REAL build door and chain against the real DB, with the smoke-only
 stub harness (review._harness_stub_active) standing in for a pod run, exactly
 as scripts/test_factory_build_gate.py does. The stub reads two smoke-only
 lines from a phase brief: `STUB-WRITE <path> <text>` writes that file and
-`STUB-SLEEP <s>` holds the run open, so one phase can still be building when
-another lands.
+`STUB-HOLD <name>` holds the run, its worktree made and nothing written, until
+this gate releases it (review.stub_hold), so one phase is still building when
+another lands. The order is set by those events, never by a sleep: a timed
+head start let the wrong phase land first on a loaded runner.
 
 The plan's three gates:
   1. two independent phases start within one tick — one build call opens
@@ -18,6 +20,8 @@ The plan's three gates:
      failure — two phases create the same file differently; the second lands
      nothing, its phase is back to 'ready' with integration_error set, its row
      says split_conflict, and no retry was started.
+And a held run the gate never releases fails its build, its error naming the
+hold, rather than hanging the gate.
 
 Prints a single OK.../FAIL... line (tail-keyed by smoke_test.sh). Exit 0 on
 pass, 1 on fail. SMOKE_PG_* env overrides run it standalone against a local PG.
@@ -76,6 +80,18 @@ async def _main() -> int:
         if hasattr(pm, "PROJECTS_ROOT"):
             pm.PROJECTS_ROOT = PROJECTS_ROOT
 
+    from server.routes import review as rv
+
+    async def reached(name, timeout=60.0):
+        """Until the run holding at `name` has its worktree (a backstop of
+        `timeout`, never a wait for its own sake)."""
+        try:
+            await asyncio.wait_for(rv.stub_hold(name)["reached"].wait(), timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
+    holds: list = []
     pool = await asyncpg.create_pool(
         host=os.environ.get("SMOKE_PG_HOST", "/var/run/postgresql"),
         port=int(os.environ.get("SMOKE_PG_PORT", "5432")),
@@ -96,13 +112,15 @@ async def _main() -> int:
             "INSERT INTO projects (entity_id, name, description, status) "
             "VALUES ($1,'smoke-parallel','parallel builds gate','active') RETURNING id", eid)
         made.append(pid)
+        b_hold = f"b-{pid}"
+        holds.append(b_hold)
         plan = await tools._exec_build(
             {"action": "plan", "project_id": pid, "intent": "three pieces",
              "phases": [
                  {"title": "A", "key": "a", "depends_on": [], "acceptance": acc("a.txt"),
                   "spec": "Write a.txt.\nSTUB-WRITE a.txt alpha"},
                  {"title": "B", "key": "b", "depends_on": [], "acceptance": acc("b.txt"),
-                  "spec": "Write b.txt.\nSTUB-SLEEP 4\nSTUB-WRITE b.txt beta"},
+                  "spec": f"Write b.txt.\nSTUB-HOLD {b_hold}\nSTUB-WRITE b.txt beta"},
                  {"title": "C", "depends_on": ["a", "b"], "acceptance": acc("c.txt"),
                   "spec": "Write c.txt.\nSTUB-WRITE c.txt gamma"}]},
             eid, pool, None)
@@ -126,7 +144,10 @@ async def _main() -> int:
             print(f"FAIL: C started before its dependencies (status={c_status!r})")
             return 1
 
-        # A lands (no sleep) while B is still building: C must still wait.
+        # A lands while B is held building: C must still wait.
+        if not await reached(b_hold):
+            print("FAIL: B's build never reached its worktree")
+            return 1
         a_tid = next(s["task_id"] for s in started if s["phase_title"] == "A")
         t = tools._FACTORY_BUILD_TASKS.get(a_tid)
         if t is not None:
@@ -139,6 +160,7 @@ async def _main() -> int:
                   f"C ready — got {a_st} / {b_st} / {c_st}")
             return 1
 
+        rv.stub_hold(b_hold)["go"].set()
         rows = await _wait_rows(pool, pid, 3, timeout=90)
         by_phase = {_res(r).get("phase_id"): r for r in rows}
         c_row = by_phase.get(ph["C"]["id"])
@@ -160,13 +182,15 @@ async def _main() -> int:
             "INSERT INTO projects (entity_id, name, description, status) "
             "VALUES ($1,'smoke-parallel-conflict','split conflict gate','active') RETURNING id", eid)
         made.append(pid2)
+        left_hold, right_hold = f"left-{pid2}", f"right-{pid2}"
+        holds += [left_hold, right_hold]
         plan2 = await tools._exec_build(
             {"action": "plan", "project_id": pid2, "intent": "a bad split",
              "phases": [
                  {"title": "Left", "depends_on": [], "acceptance": acc("shared.txt"),
-                  "spec": "Write shared.txt.\nSTUB-WRITE shared.txt from-left"},
+                  "spec": f"Write shared.txt.\nSTUB-HOLD {left_hold}\nSTUB-WRITE shared.txt from-left"},
                  {"title": "Right", "depends_on": [], "acceptance": acc("shared.txt"),
-                  "spec": "Write shared.txt.\nSTUB-SLEEP 2\nSTUB-WRITE shared.txt from-right"}]},
+                  "spec": f"Write shared.txt.\nSTUB-HOLD {right_hold}\nSTUB-WRITE shared.txt from-right"}]},
             eid, pool, None)
         if plan2.get("status") != "ok":
             print(f"FAIL: conflict plan refused: {plan2}")
@@ -177,6 +201,17 @@ async def _main() -> int:
         if b2.get("status") != "ok" or len((b2.get("result") or {}).get("started") or []) != 2:
             print(f"FAIL: the conflict plan did not start both phases: {b2}")
             return 1
+        # Both worktrees are made before either lands; Left lands first, then
+        # Right, built apart from Left's file, lands onto it.
+        if not (await reached(left_hold) and await reached(right_hold)):
+            print("FAIL: the two conflicting builds did not both reach their worktrees")
+            return 1
+        left_tid = next(s["task_id"] for s in b2["result"]["started"] if s["phase_title"] == "Left")
+        rv.stub_hold(left_hold)["go"].set()
+        t = tools._FACTORY_BUILD_TASKS.get(left_tid)
+        if t is not None:
+            await asyncio.wait_for(asyncio.shield(t), timeout=60)
+        rv.stub_hold(right_hold)["go"].set()
         rows2 = await _wait_rows(pool, pid2, 2, timeout=60)
         right_rows = [r for r in rows2 if _res(r).get("phase_id") == right_id]
         if len(right_rows) != 1:
@@ -206,11 +241,43 @@ async def _main() -> int:
             print(f"FAIL: the door did not hold the colliding phase by name: {again}")
             return 1
 
+        # ── 4: a hold the gate never releases fails its build, naming it ─────
+        pid3 = await pool.fetchval(
+            "INSERT INTO projects (entity_id, name, description, status) "
+            "VALUES ($1,'smoke-parallel-unreleased','an unreleased hold','active') RETURNING id", eid)
+        made.append(pid3)
+        stuck = f"never-{pid3}"
+        plan3 = await tools._exec_build(
+            {"action": "plan", "project_id": pid3, "intent": "a hold never let go",
+             "phases": [{"title": "Stuck", "depends_on": [], "acceptance": acc("s.txt"),
+                         "spec": f"Write s.txt.\nSTUB-HOLD {stuck}\nSTUB-WRITE s.txt x"}]},
+            eid, pool, None)
+        if plan3.get("status") != "ok":
+            print(f"FAIL: the unreleased-hold plan refused: {plan3}")
+            return 1
+        saved_max, rv._STUB_HOLD_MAX_S = rv._STUB_HOLD_MAX_S, 2.0
+        try:
+            await tools._exec_build({"action": "build", "project_id": pid3}, eid, pool, None)
+            await _drain(tools, 30)
+            stuck_rows = await pool.fetch(
+                "SELECT status, error FROM entity_tasks WHERE task_type='factory_build' "
+                "AND (result->>'project_id')::int=$1", pid3)
+        finally:
+            rv._STUB_HOLD_MAX_S = saved_max
+        if (len(stuck_rows) != 1 or stuck_rows[0]["status"] != "failed"
+                or stuck not in (stuck_rows[0]["error"] or "")):
+            print(f"FAIL: a hold never released should fail its build and name the hold, got "
+                  f"{[dict(r) for r in stuck_rows]}")
+            return 1
+
         print("OK: parallel builds — two phases start from one call, a dependent one waits "
               "and starts when both land, a collision is a split conflict (nothing landed, "
-              "phase ready, not retried)")
+              "phase ready, not retried), a hold never released fails its build by name")
         return 0
     finally:
+        for h in holds:      # a run still held is let go, never left waiting
+            rv.stub_hold(h)["go"].set()
+        await _drain(tools, 30)
         for p in made:
             try:
                 await pool.execute(

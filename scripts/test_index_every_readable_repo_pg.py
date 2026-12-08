@@ -68,6 +68,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import traceback
 
 ROOT = pathlib.Path(os.environ.get("APP_ROOT") or pathlib.Path(__file__).resolve().parents[1])
 for p in (str(ROOT / "brain"), str(ROOT), str(ROOT / "scripts")):
@@ -84,6 +87,19 @@ if not SERVER and subprocess.run(["docker", "info"], capture_output=True).return
     sys.exit(2)
 
 FAILED = 0
+# A stall is said, never sat through in silence: under the parallel gate lane
+# this gate once stopped spending CPU for 120 s (hang_watch stopped it; alone it
+# passes in about 20 s) and nothing showed what it waited on. hang_watch's
+# stack dump shows an asyncio gate's main thread in select(), not the await. So
+# a database statement is bounded (STATEMENT_S, far above the longest one here,
+# well under hang_watch's 120 s idle), and after STALL_S with no check done in
+# the gate's asyncio part (stall_reporter) it prints every asyncio task's stack, the main thread's
+# stack, its child processes and its database's sessions, once per stall.
+STATEMENT_S = 90.0
+STALL_S = 60.0
+LAST = [time.monotonic()]
+LOOP: list = [None]
+DSN: list = [None]
 HOST = "entity-7"          # the Host's own gitea login
 USER = "host-a"             # its user
 OWN = f"{HOST}/notes-app"  # a repo the Host owns
@@ -96,8 +112,64 @@ BIG = f"{USER}/monorepo"          # too big for the room on the disk
 def check(label, cond, detail=""):
     global FAILED
     print(f"  {'ok  ' if cond else 'FAIL'} {label}" + ("" if cond else f"  [{str(detail)[:500]}]"))
+    LAST[0] = time.monotonic()
     if not cond:
         FAILED += 1
+
+
+def _stall_report(quiet_s: float) -> None:
+    out = [f"STALL: no check done for {quiet_s:.0f} s; what this gate is waiting on:"]
+    main = sys._current_frames().get(threading.main_thread().ident)
+    if main is not None:
+        out += ["  main thread:"] + ["    " + ln for ln in "".join(traceback.format_stack(main)).splitlines()]
+    loop = LOOP[0]
+    if loop is not None and loop.is_running():
+        done = threading.Event()
+        tasks: list = []
+
+        def _grab():
+            import asyncio as _a
+            import io
+            for t in _a.all_tasks(loop):
+                buf = io.StringIO()
+                t.print_stack(file=buf)
+                tasks.append(buf.getvalue())
+            done.set()
+        loop.call_soon_threadsafe(_grab)
+        if done.wait(5):
+            out += ["  asyncio tasks:"] + ["    " + ln for t in tasks for ln in t.splitlines()]
+        else:
+            out.append("  asyncio tasks: the event loop did not answer in 5 s (blocked in a call)")
+    kids = subprocess.run(["ps", "-o", "pid,stat,etime,args", "--ppid", str(os.getpid())],
+                          capture_output=True, text=True, timeout=10).stdout
+    out += ["  child processes:"] + ["    " + ln for ln in kids.splitlines()]
+    if DSN[0]:
+        try:
+            acts = subprocess.run(
+                ["psql", DSN[0], "-X", "-Atc",
+                 "SELECT pid, state, wait_event_type, wait_event, now() - query_start, left(query, 160) "
+                 "FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"],
+                capture_output=True, text=True, timeout=10, env={**os.environ, "PGCONNECT_TIMEOUT": "5"})
+            out += ["  database sessions:"] + ["    " + ln for ln in (acts.stdout or acts.stderr).splitlines()]
+        except Exception as e:  # noqa: BLE001 — a report, never the gate's result
+            out.append(f"  database sessions: could not ask ({type(e).__name__})")
+    print("\n".join(out), flush=True)
+
+
+def stall_reporter() -> None:
+    """A daemon thread: one report per stall of STALL_S with no check done."""
+    def _run():
+        reported = None
+        while True:
+            time.sleep(5)
+            quiet = time.monotonic() - LAST[0]
+            if quiet > STALL_S and reported != LAST[0]:
+                reported = LAST[0]
+                try:
+                    _stall_report(quiet)
+                except Exception as e:  # noqa: BLE001
+                    print(f"STALL: no check done for {quiet:.0f} s; the report failed: {e!r}", flush=True)
+    threading.Thread(target=_run, name="stall-reporter", daemon=True).start()
 
 
 def _git(*argv, cwd=None):
@@ -217,7 +289,11 @@ async def run(dsn: str) -> None:
     from server.routes import gitea_client
     from mastercode.runtime import tools
 
-    pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4)
+    # From here on (the server's start and the schema's build before it are
+    # synchronous, so hang_watch's own stack dump already names what they wait on).
+    LOOP[0], DSN[0], LAST[0] = asyncio.get_running_loop(), dsn, time.monotonic()
+    stall_reporter()
+    pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4, command_timeout=STATEMENT_S)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="idx-repos-"))
     forge = Forge(tmp / "forge")
     lane = {"up": True}
@@ -780,7 +856,12 @@ async def run(dsn: str) -> None:
         (indexer.PROJECTS_ROOT, indexer.REPOS_ROOT, bridge_embed.embed_many, bridge_embed.embed,
          bridge_embed.rerank, gitea_client.gitea_creds, gitea_client.gitea_request,
          gitea_client.gitea_proxy, repo_sync.clone_url, brain_service._pool, embed_routes._emit) = saved
-        await pool.close()
+        try:
+            await asyncio.wait_for(pool.close(), STATEMENT_S)
+        except asyncio.TimeoutError:
+            pool.terminate()
+            check("the pool closes once the gate is done (every connection given back)", False,
+                  f"not closed in {STATEMENT_S:.0f} s")
         shutil.rmtree(tmp, ignore_errors=True)
 
 

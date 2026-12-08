@@ -476,6 +476,25 @@ def _files_here(app_id: str, app, path: str, conn) -> str:
         app_id, is_isolated(app_id, provenance), origin, path or "")
 
 
+# Speculative-load markers: Sec-Purpose (the Fetch standard's header, sent on
+# speculation-rules prefetch and prerender and on <link rel=prefetch>), the
+# older Purpose header Chromium sent before it, and Firefox's X-Moz.
+_SPECULATIVE_HEADERS = ("sec-purpose", "purpose", "x-moz")
+
+
+def _frame_only_refusal(headers) -> str | None:
+    """Why a store app's file may not be served on this request, or None:
+    a top-level navigation, or a speculative load. Read from the fetch
+    metadata the browser sets and a page cannot."""
+    if (headers.get("sec-fetch-dest") or "").strip().lower() == "document":
+        return "a store app opens only inside the desktop, never as its own page"
+    for name in _SPECULATIVE_HEADERS:
+        v = (headers.get(name) or "").lower()
+        if "prefetch" in v or "prerender" in v:
+            return "a store app's files are not served to a prefetch or prerender"
+    return None
+
+
 @router.api_route(
     "/system-apps/{app_id}/{path:path}",
     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
@@ -528,6 +547,22 @@ async def serve_app(app_id: str, path: str, request: Request) -> Response:
             and _app_meta(install_dir)[0] == "community"):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "a store app may not register a service worker")
+
+    # A store app is FRAME-ONLY. As the top-level window (its own page opened
+    # in a popup, which the desktop's sandbox lets escape), a store app's page
+    # can make Chromium prefetch or prerender URLs on an undeclared host with a
+    # Speculation-Rules header or a <script type="speculationrules"> block, and
+    # no CSP directive stops that; framed, as the desktop frames it, nothing is
+    # sent. So a top-level navigation to any of its files (Sec-Fetch-Dest:
+    # document) and any speculative load (Sec-Purpose / Purpose prefetch or
+    # prerender) is refused. Exempt: the kernel's own page check, which loads
+    # the page top-level with a verify capability already found current
+    # above. A caller that sends no fetch metadata (an in-pod client) is
+    # unchanged.
+    if _presented is None:
+        refusal = _frame_only_refusal(request.headers)
+        if refusal and _app_meta(install_dir)[0] == "community":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, refusal)
 
     if here == app_origin.IMAGE:
         # A regular FILE on disk or nothing: an image request never reaches an

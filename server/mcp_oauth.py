@@ -57,6 +57,9 @@ scopes already asked for and the ones the server named.
 Every request this module makes goes through the egress gate, like the
 client's, after the host's name is checked to resolve only to public
 addresses (mcp_connections.public_host_refusal), and never follows a redirect.
+The gate is asked to hold it to public addresses too and dials the address its
+own lookup checked (mcp_client.GATE_PROXY_HEADERS), so the name cannot answer
+one address to the check and another to the dial.
 """
 from __future__ import annotations
 
@@ -395,7 +398,8 @@ async def _http(method: str, url: str, *, what: str, form: Optional[dict] = None
     try:
         async with mcp_client._session(left) as session:
             async with session.request(method, url, data=data, headers=h,
-                                       proxy=mcp_client.gate_proxy(), allow_redirects=False) as resp:
+                                       proxy=mcp_client.gate_proxy(), allow_redirects=False,
+                                       proxy_headers=dict(mcp_client.GATE_PROXY_HEADERS)) as resp:
                 raw = await mcp_client._read_capped(resp, MAX_DOC_BYTES)
                 status = resp.status
     except mcp_client.McpError as e:

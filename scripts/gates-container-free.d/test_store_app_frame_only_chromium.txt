@@ -1,0 +1,11 @@
+# A store (community) app is frame-only (decision 2026-12-06). As the
+# top-level window, a store app's page made Chromium prefetch and prerender an
+# undeclared host through speculation rules, which no CSP directive stops; it
+# got there by opening its own page in a popup. proxy.serve_app now refuses a
+# store app's files to a top-level navigation and to any prefetch or
+# prerender, except the kernel's own page check (a current verify
+# capability). Real proxy.serve_app (DB row stubbed), loopback servers,
+# headless Chromium: framed it runs, top-level and the escaping popup are
+# refused, the undeclared server gets nothing, a first-party page still opens
+# top-level. Needs Playwright and Chromium, as test_app_csp_chromium.py does.
+test_store_app_frame_only_chromium.py

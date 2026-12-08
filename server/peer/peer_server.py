@@ -22,6 +22,7 @@ import re
 import ssl
 
 from server.groups.lane import action_for_group
+from server.member_issuer import member_issued
 from server.peer.app_lane import action_for_deliver
 from server.peer.slip_verify import slip_key_id, verify_slip
 
@@ -319,6 +320,23 @@ class PeerServer:
         # gets _FRAME_TIMEOUT_S in TOTAL, never 15 s to read plus 15 more.
         deadline = asyncio.get_running_loop().time() + _FRAME_TIMEOUT_S
         ssl_obj = writer.get_extra_info("ssl_object")
+        # Before the CN is read: a member passport chains to the same root
+        # (server/member_issuer.py), and a `domain-<id>-` CN on one would
+        # otherwise name a peer it is not. Answered, never served.
+        if member_issued(ssl_obj):
+            log.warning("member-issued client certificate on the peer lane from %s: refused",
+                        writer.get_extra_info("peername"))
+            try:
+                writer.write((json.dumps({"ok": False, "error":
+                                          "member passports are not accepted here"}) + "\n").encode())
+                await writer.drain()
+            except Exception:
+                pass
+            try:
+                writer.close()
+            except Exception:
+                pass
+            return
         peer_id = _cn_to_entity_id(_extract_cn(ssl_obj.getpeercert() if ssl_obj else None))
         # Connections at once, per peer identity and in all. Over either
         # cap the connection is closed UNANSWERED: the sender reads a transport

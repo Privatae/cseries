@@ -159,6 +159,14 @@ def gate_proxy() -> str:
     return _egress_proxy()
 
 
+#: Sent on every CONNECT to the gate: hold this request to public addresses and
+#: dial the address checked, never the name again (nac_egress.PUBLIC_ONLY_HEADER).
+#: The caller's public_host_refusal ran before, but a name can answer a public
+#: address to it and this machine or the person's network to the gate's own
+#: lookup; with this, the gate's one lookup is both the check and the dial.
+GATE_PROXY_HEADERS = {"X-Cseries-Egress-Public-Only": "1"}
+
+
 def forget_session(cache_key: Optional[str]) -> None:
     """Drop a connection's legacy session (a disconnect, a revoked rule)."""
     if cache_key:
@@ -366,6 +374,7 @@ async def _post(session: aiohttp.ClientSession, url: str, body: dict, headers: d
     try:
         async with session.post(url, data=json.dumps(body).encode("utf-8"), headers=h,
                                 proxy=proxy, allow_redirects=False,
+                                proxy_headers=dict(GATE_PROXY_HEADERS) if proxy else None,
                                 ssl=True if ssl is None else ssl) as resp:
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             sid = resp.headers.get("Mcp-Session-Id")

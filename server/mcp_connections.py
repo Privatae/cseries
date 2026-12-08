@@ -232,7 +232,13 @@ async def public_host_refusal(host: str, *, timeout_s: Optional[float] = None) -
     have reached the person's own machine. So the name is
     resolved here before every contact and must resolve, only, to global
     addresses. A name that does not resolve is refused, and so is one that
-    does not resolve within `timeout_s` (default _lookup_budget())."""
+    does not resolve within `timeout_s` (default _lookup_budget()).
+
+    This is the early answer, not the binding one: the name could answer
+    differently by the time the gate dials it. So every request the MCP client
+    and the sign-in send asks the gate to hold it to public addresses
+    (mcp_client.GATE_PROXY_HEADERS, nac_egress.PUBLIC_ONLY_HEADER), and the gate
+    dials the address its own lookup checked."""
     h = (host or "").strip().strip("[]").lower().rstrip(".")
     try:
         addrs = [str(ipaddress.ip_address(h))]

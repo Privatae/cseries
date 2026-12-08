@@ -37,6 +37,9 @@ What this checks, against loopback servers on free ports:
      the worker or page it answers ran past the wall. A first-party app's
      registration still succeeds, so the refusal is the store rule.
 
+A store app is frame-only (proxy._frame_only_refusal), so B to D load its
+pages inside a loopback desktop frame with the desktop's sandbox.
+
 No real pod, no DB, no network beyond loopback. Needs Playwright and Chromium.
 
 Run: APP_ROOT=<repo> python3 scripts/test_app_csp_chromium.py
@@ -46,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import http.server
 import os
+import re
 import socketserver
 import sys
 import tempfile
@@ -93,6 +97,10 @@ _POLICIES: dict[str, str] = {}
 _SINK_HITS: list[str] = []
 _PROVENANCE: dict[str, str] = {}
 _POD: dict[str, int] = {}
+
+# The desktop's frame sandbox (dashboard/base/js/app-runner.js).
+_SANDBOX = ("allow-scripts allow-same-origin allow-forms allow-downloads allow-modals "
+            "allow-popups allow-popups-to-escape-sandbox")
 
 # The app ids, one install dir each under the stubbed INSTALL_ROOT.
 _DEFAULT, _STRICT, _PODDED, _OWN = "csp-probe", "csp-probe-strict", "csp-probe-pod", "csp-probe-own"
@@ -280,11 +288,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             body = f"<!doctype html><title>pending</title>{script}".encode()
             self._send(200, {"Content-Type": "text/html; charset=utf-8",
                              "Content-Security-Policy": _POLICIES[q["policy"][0]]}, body)
+        elif u.path == "/desktop":
+            # A store app is frame-only (proxy._frame_only_refusal), so its
+            # pages are framed here as the desktop frames them.
+            body = (f"<!doctype html><title>desktop</title><iframe id=app "
+                    f"sandbox=\"{_SANDBOX}\" src=\"{u.query}\"></iframe>").encode()
+            self._send(200, {"Content-Type": "text/html"}, body)
         elif u.path.startswith("/system-apps/"):
             code, headers, body = asyncio.run(_through_route(self))
             _LAST_HEADERS[u.path] = headers
-            self._send(code, {k: v for k, v in headers.items()
-                              if k.lower() != "content-length"}, body)
+            out = {k: v for k, v in headers.items() if k.lower() != "content-length"}
+            for k, v in out.items():
+                # The wall names the real desktop as the only frame ancestor;
+                # the loopback /desktop above stands in for it.
+                if k.lower() == "content-security-policy":
+                    out[k] = re.sub(r"frame-ancestors [^;]*", "frame-ancestors 'self'", v)
+            self._send(code, out, body)
         else:
             self._send(404, {"Content-Type": "text/plain"}, b"no")
 
@@ -364,10 +383,21 @@ def _browse(port: int) -> None:
         browser = p.chromium.launch(headless=True)
         try:
             page = browser.new_page()
+            cur = {"at": page}
 
             def run(url: str) -> str:
-                page.goto(f"http://127.0.0.1:{port}{url}")
-                got = _settle(lambda: None if page.title() == "pending" else page.title())
+                app_id = url.split("/")[2] if url.startswith("/system-apps/") else ""
+                if _PROVENANCE.get(app_id) == "community":
+                    page.goto(f"http://127.0.0.1:{port}/desktop?{url}")
+                    at = _settle(lambda: next((f for f in page.frames
+                                                if f.parent_frame and f.url.endswith(url)), None))
+                    if at is None:
+                        return "no frame"
+                else:
+                    page.goto(f"http://127.0.0.1:{port}{url}")
+                    at = page
+                cur["at"] = at
+                got = _settle(lambda: None if at.title() == "pending" else at.title())
                 return got if got is not None else "timed out"
 
             # A. the policy
@@ -386,7 +416,7 @@ def _browse(port: int) -> None:
                                  ("pod-served", _PODDED)):
                 _SINK_HITS.clear()
                 got = run(f"/system-apps/{app_id}/index.html")
-                pf = _settle(lambda: page.evaluate("() => window.pageFetch ?? null"))
+                pf = _settle(lambda: cur["at"].evaluate("() => window.pageFetch ?? null"))
                 check(f"{name} store app: the page is refused an undeclared host",
                       pf == "refused", str(pf))
                 check(f"{name} store app: its worker is refused an undeclared host",
@@ -400,7 +430,7 @@ def _browse(port: int) -> None:
 
             # C. the pod's own loose policy, and a page the pod serves
             _SINK_HITS.clear()
-            got = page.evaluate(
+            got = cur["at"].evaluate(
                 "() => new Promise((ok) => { const w = new Worker('pod-w-loose.js');"
                 " w.onmessage = (e) => ok(e.data); w.onerror = () => ok('worker error'); })")
             check("a pod worker sent with connect-src * is still refused an undeclared host",

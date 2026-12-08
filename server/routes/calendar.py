@@ -135,7 +135,21 @@ async def create_event(body: CalendarEventCreate) -> dict:
     """User-composed calendar event. Thin HTTP wrapper over the bridge
     `handle_calendar_append` handler that the platform's dispatch
     path already uses. Lets the Circles app's compose modal write directly
-    to the pod's calendar_events table without round-tripping the bridge."""
+    to the pod's calendar_events table without round-tripping the bridge.
+
+    Never a Host task. A `scheduled_task` row is work the offline runner
+    fires as a Host turn with the prompt in its payload, and write:calendar is
+    a scope any store app may declare (build_contract.COMMUNITY_ALLOWED_SCOPES).
+    Only the Host (its schedule_task tool) or the person asking it creates a
+    task; both write through handle_calendar_append in-process, never through
+    this route. The person's own compose (the Calendar app) offers no task
+    kind, so refusing the kind here for every caller keeps it whole."""
+    if (body.event_type or "").strip().lower() == "scheduled_task":
+        raise HTTPException(
+            status_code=403,
+            detail=("an app may not create a task for the Host: ask the Host to "
+                    "schedule it (its schedule_task tool)"),
+        )
     return _unwrap(await handle_calendar_append({
         k: v for k, v in body.model_dump().items() if v is not None
     }))

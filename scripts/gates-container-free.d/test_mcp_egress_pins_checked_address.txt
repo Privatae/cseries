@@ -1,0 +1,8 @@
+# DNS rebinding on the MCP and sign-in paths: public_host_refusal checked the
+# name, then the loopback egress gate resolved it again and dialled that
+# answer, so a name that answered public to the check and this machine (or the
+# person's network through a bastion) to the gate was reached. The MCP client
+# and mcp_oauth now ask the gate to hold the CONNECT to public addresses
+# (nac_egress.PUBLIC_ONLY_HEADER): one lookup, checked and dialled, the address
+# sent on every way out. Real gate, real clients, loopback stand-ins.
+test_mcp_egress_pins_checked_address.py

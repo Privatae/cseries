@@ -1,0 +1,6 @@
+# An app may call a model only for a purpose it declared, never act as the
+# Host: a store or Host-built app's window cannot mint a voice session on the
+# owner's provider key (POST /api/realtime/client_secrets), and no caller can
+# write a scheduled_task row (a Host turn) through POST /api/calendar. Real
+# token middleware and routers; stand-in pool, vault, provider and insert.
+test_app_cannot_act_as_host.py

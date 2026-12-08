@@ -40,6 +40,7 @@ import logging
 import os
 import ssl
 
+from server.member_issuer import member_issued
 from server.middleware import router_identity
 
 log = logging.getLogger("mtls_frontdoor")
@@ -260,6 +261,19 @@ async def _open_upstream():
 
 async def handle_client(c_reader: asyncio.StreamReader, c_writer: asyncio.StreamWriter):
     ssl_obj = c_writer.get_extra_info("ssl_object")
+    # Before the CN is read: a member passport chains to the same root
+    # (server/member_issuer.py) and is never a router, a bastion or a pod.
+    if member_issued(ssl_obj):
+        log.warning("member-issued client certificate on the front door from %s: refused",
+                    c_writer.get_extra_info("peername"))
+        try:
+            c_writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n"
+                           b"Connection: close\r\n\r\n")
+            await c_writer.drain()
+        except Exception:
+            pass
+        _close(c_writer)
+        return
     cn = _extract_cn(ssl_obj.getpeercert() if ssl_obj else None)
     # ONE UPSTREAM CONNECTION PER REQUEST, not per client. The client side is
     # kept alive for IDLE_TIMEOUT (300s); uvicorn closes an idle upstream after

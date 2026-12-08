@@ -278,6 +278,12 @@ def _test_nets() -> list:
 # internalIP).
 _NAT64_WKP = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_ALL = ipaddress.ip_network("64:ff9b::/32")
+# Forms ipaddress.is_global answers True for that are not a server on the
+# internet: an IPv4-compatible address (::a.b.c.d, ::/96, deprecated by RFC
+# 4291) carries an IPv4 address nothing here looked at, and the deprecated
+# site-local fec0::/10 (RFC 3879) is still routed inside some networks.
+# Multicast is refused below on either family.
+_NOT_OUTSIDE_V6 = (ipaddress.ip_network("::/96"), ipaddress.ip_network("fec0::/10"))
 
 
 def _outside(addr: str) -> bool:
@@ -295,6 +301,8 @@ def _outside(addr: str) -> bool:
             return False
     if any(ip.version == n.version and ip in n for n in _test_nets()):
         return True
+    if ip.is_multicast or (ip.version == 6 and any(ip in n for n in _NOT_OUTSIDE_V6)):
+        return False
     return ip.is_global
 
 
@@ -450,6 +458,41 @@ def strip_fallback_header(head: bytes) -> bytes:
     eol = b"\r\n" if b"\r\n" in header else b"\n"
     kept = [ln for ln in header.split(eol)
             if not ln[:len(FALLBACK_HEADER)].lower().startswith(FALLBACK_HEADER)]
+    return eol.join(kept) + sep + rest
+
+
+#: A kernel caller that sets this header on its CONNECT asks the gate to hold the
+#: request to public addresses: the gate resolves the name once, refuses it when any
+#: address is not outside (_outside), and sends the tunnel to the address it checked,
+#: never the name, on every way out (a direct dial, the node proxy, a bastion). The
+#: caller's own lookup (mcp_connections.public_host_refusal) ran earlier and the
+#: name could answer differently by the time the gate dialled it: a name that
+#: answered a public address there and 127.0.0.1 here reached this machine, or
+#: through a bastion the person's own network. The app lane holds every request to
+#: this floor already; on the loopback gate it is opt-in, because the kernel's own
+#: traffic (the platform forge among it) is not all bound for the internet. The MCP
+#: client and the MCP sign-in (server/mcp_client.py, server/mcp_oauth.py) set it.
+PUBLIC_ONLY_HEADER = b"x-cseries-egress-public-only"
+
+
+def wants_public_only(head: bytes) -> bool:
+    """True iff the caller asked for the public-only floor (the header set to 1)."""
+    header, _, _ = _split_head(head)
+    eol = b"\r\n" if b"\r\n" in header else b"\n"
+    for ln in header.split(eol):
+        if ln[:len(PUBLIC_ONLY_HEADER)].lower().startswith(PUBLIC_ONLY_HEADER):
+            return ln.split(b":", 1)[1].strip() == b"1" if b":" in ln else False
+    return False
+
+
+def strip_public_only_header(head: bytes) -> bytes:
+    """Drop the request before the head goes anywhere: a routing hint is ours."""
+    header, sep, rest = _split_head(head)
+    if PUBLIC_ONLY_HEADER not in header.lower():
+        return head
+    eol = b"\r\n" if b"\r\n" in header else b"\n"
+    kept = [ln for ln in header.split(eol)
+            if not ln[:len(PUBLIC_ONLY_HEADER)].lower().startswith(PUBLIC_ONLY_HEADER)]
     return eol.join(kept) + sep + rest
 
 
@@ -700,7 +743,8 @@ class EgressProxy:
             # onward path forwards it verbatim, and on absolute-form HTTP the bastion
             # hands it to the destination origin (client-go/egress.go:88).
             can_self_route = wants_direct_fallback(head)
-            head = strip_fallback_header(strip_proxy_auth(head))
+            public_only = wants_public_only(head)
+            head = strip_public_only_header(strip_fallback_header(strip_proxy_auth(head)))
 
             # GATE: the user's signed policy. Default-open; a deny tightens. NB: we log the
             # DECISION only, never the destination host — the gate "records nothing about where
@@ -720,6 +764,24 @@ class EgressProxy:
                     b"Blocked by your signed egress policy: this destination is on your "
                     b"deny list. Change the rule from your Network app or your agent to allow it.")
                 return
+
+            # PUBLIC ONLY (PUBLIC_ONLY_HEADER): resolve once, check, and from here on
+            # the request names the checked address, not the name, whichever way it
+            # leaves. The decision above was made on the name, as the person's rules
+            # are written. The app lane floors every request on its own below.
+            if public_only and not self.app_lane:
+                if method != "CONNECT" or not host:
+                    await self._refuse(
+                        writer, b"400 Bad Request",
+                        b"A public-only request must be a CONNECT naming its destination.")
+                    return
+                dport = self._host_port(target, 443)[1]
+                addrs = await self._floor(host, dport, writer)
+                if addrs is None:
+                    return
+                line = _connect_line(addrs[0], dport)
+                target = line.split(b" ")[1].decode("ascii")
+                head = line + (head.split(b"\n", 1)[1] if b"\n" in head else b"\r\n")
 
             # EXIT. Which way out is NOT a policy decision — the signed gate above
             # already ran — it is a routing one.
@@ -956,7 +1018,7 @@ class EgressProxy:
         except OSError:
             addrs = []
         if not addrs or not all(_outside(a) for a in addrs):
-            egress_log.info("gate: app lane refused a private or reserved destination")
+            egress_log.info("gate: refused a private or reserved destination")
             await self._refuse(
                 writer, b"403 Forbidden",
                 b"Blocked: this destination is this machine or a private or reserved "

@@ -1,0 +1,5 @@
+# The :8443 front door and the :8444 peer server trust the bare CEIGAS root,
+# under which the members intermediate issues passports: a passport is refused
+# on both before its CN is read, and Entity Intermediate certificates are still
+# served. Real TLS on loopback, an invented PKI.
+test_member_passport_refused_on_pod_doors.py

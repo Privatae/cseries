@@ -232,14 +232,58 @@ def _clamp_ttl(raw) -> int:
     return max(_TTL_MIN, min(_TTL_MAX, ttl))
 
 
+# The provenances the platform itself signs (manifest.IMAGE_BAKED_PROVENANCES,
+# licensing.FIRST_PARTY_PROVENANCES): the person's own windows.
+_PLATFORM_PROVENANCES = frozenset({"native", "standard"})
+
+
+async def require_platform_window(request: Request) -> None:
+    """Only one of the platform's own windows may mint a voice token.
+
+    execute:inference is a scope any store app may declare
+    (build_contract.COMMUNITY_ALLOWED_SCOPES), and what this route hands back
+    is a live provider session on the OWNER's key with whatever instructions
+    the page chooses: an open-ended model call, paid by the owner, steered by
+    the app. An app may call a model only for a purpose it declared and the
+    person approved, and the manifest has no way yet to declare one. So until
+    it does, a store app (community) or a Host-built app (custom) is refused
+    here, and so is any token whose app is not installed. A read that fails
+    refuses too: this is the door to the owner's key."""
+    tok = getattr(request.state, "app_token", None)
+    app_id = str(getattr(tok, "app_id", "") or "")
+    if not app_id:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "application token required")
+    pool = brain_service.get_pool()
+    if pool is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "brain pool down")
+    try:
+        row = await pool.fetchrow(
+            "SELECT provenance FROM installed_applications WHERE id = $1", app_id)
+    except Exception as e:
+        log.warning("voice token refused for %r: provenance read failed: %s", app_id, e)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "could not confirm which app is asking") from None
+    provenance = (row["provenance"] if row is not None else "") or ""
+    if provenance not in _PLATFORM_PROVENANCES:
+        log.warning("voice token refused for app %r (provenance %r)", app_id, provenance or "none")
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"app {app_id!r} may not open a voice session on your provider key: "
+            f"only the platform's own apps can, until an app can declare a fixed "
+            f"purpose for its model calls",
+        )
+
+
 @router.post("/client_secrets")
 async def mint_client_secret(
     request: Request,
     _: None = Depends(requires_permission("execute:inference")),
+    __: None = Depends(require_platform_window),
 ) -> dict:
     """Mint a short-lived provider ephemeral token for a browser realtime-voice
     session. The user's sealed key stays server-side; only the ephemeral
-    client_secret is returned."""
+    client_secret is returned. Only the platform's own windows may ask
+    (require_platform_window)."""
     try:
         body = await request.json()
     except Exception:

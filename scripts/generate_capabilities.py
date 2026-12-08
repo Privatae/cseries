@@ -705,6 +705,65 @@ _AREA_PERSON_NOTE: dict[str, str] = {
 }
 
 
+def route_class(method: str, path: str, scope, area_declared, tool_names) -> str:
+    """The host-parity class of one app-facing route: covered, walled,
+    unreachable or unreviewed.
+
+    kernel_op coverage is DERIVED from the enforcing module itself
+    (runtime/kernel_ops.exposure, the answer exposed_route admits on) —
+    shown surface ≡ enforced surface. A route counts as kernel_op-covered
+    only when a call reaches it, AND its scope translates to nonzero bits
+    (or is unscoped). A path walled by itself, by the template it falls
+    under or by method, or a platform-domain scope inside a reviewed area,
+    derives as WALLED — deliberately outside host reach, tracked separately,
+    never ratcheted. A route under an exposed prefix whose path takes an id
+    derives as UNREACHABLE: the prefix was reviewed and exposed, but
+    kernel_op calls exact paths, so no real id reaches it. It is a gap, not
+    a decision, so it counts against the ratchet.
+
+    `area_declared` is the area's _AREA_HOST_TOOLS entry (None: the area is
+    not reviewed); `tool_names` the host's tool names, any of which in the
+    declaration covers the whole area."""
+    from mastercode.runtime.kernel_ops import exposure
+    from mastercode.runtime.meta_tool_caps import ENTITY_SCOPE_TO_BITS
+    if isinstance(area_declared, list) and any(t in tool_names for t in area_declared):
+        return "covered"
+    how = exposure(method, path)
+    # A method-aware wall (kernel_ops._WALLED_OPS) is a pair where reading is
+    # host work and writing is not. Classed WALLED, not unreachable —
+    # unreachable means no host verb reaches it; this one is classified, and
+    # walled is the class that is tracked and never ratcheted.
+    if how == "walled":
+        return "walled"
+    if how in ("exposed", "template"):
+        if scope is not None and not ENTITY_SCOPE_TO_BITS.get(scope, 0):
+            return "walled"  # exposed prefix but platform-domain scope
+        return "covered" if how == "exposed" else "unreachable"
+    if area_declared is None:
+        return "unreviewed"
+    if scope is not None and not ENTITY_SCOPE_TO_BITS.get(scope, 0):
+        return "walled"  # reviewed area, platform-domain scope
+    return "unreachable"
+
+
+def area_status(classes: dict, n_routes: int) -> str:
+    """An area's label from its routes' classes: unreviewed if any route is;
+    unreachable if some are and the host reaches none; else covered, partial
+    or walled. An area the host reaches in part (covered beside walled or
+    unreachable routes) is partial: labelling it unreachable would tell the
+    host it cannot call routes it can."""
+    n_cov = classes.get("covered", 0)
+    if classes.get("unreviewed"):
+        return "unreviewed"
+    if classes.get("unreachable") and not n_cov:
+        return "unreachable"
+    if n_cov == n_routes:
+        return "covered"
+    if n_cov:
+        return "partial"  # e.g. sites/db (walled), groups (ids in paths)
+    return "walled"
+
+
 def _area_card(area: dict, endpoints: list[dict], doc: str,
                host_tools: list[str], status: str,
                reachable: list[tuple[str, str]] = ()) -> dict:
@@ -789,6 +848,12 @@ def _area_card(area: dict, endpoints: list[dict], doc: str,
     if status in ("unreachable", "unreviewed"):
         gotchas.append(f"The host cannot call this area directly today (§7 status: "
                        f"{status}) — say so rather than promising it.")
+    elif (area.get("route_classes") or {}).get("unreachable"):
+        n_gap = area["route_classes"]["unreachable"]
+        gotchas.append(f"{n_gap} of these routes the host cannot call today (§7: "
+                       "unreachable) — say so rather than promising them. kernel_op "
+                       "calls exact paths, so a route that takes an id in its path "
+                       "is not reachable through it.")
     # The route list lives in `how` (one line per route, with the endpoint's own
     # one-sentence docstring) rather than in a structured `endpoints` field: the
     # card reader passes `how` through to the model and drops unknown fields, and
@@ -1075,7 +1140,7 @@ def collect(root: Path) -> dict:
         # the model, and /messages starts the person's turns. All five are in
         # kernel_ops._WALLED_PATHS, so they derive WALLED; they declare no
         # scope, so [] without the wall would read them as unreachable against
-        # the floor of 0. The NAC tools that govern the area are NOT listed:
+        # the floor. The NAC tools that govern the area are NOT listed:
         # propose_nac_policy kind=connector starts a pairing, nac_status lists
         # connectors and revoke_nac_rule kind=connector ends one, but none of
         # them calls these routes, and listing them would read the routes as
@@ -1203,7 +1268,7 @@ def collect(root: Path) -> dict:
         # as on that server, so all three are the person's, in the Network
         # app, and walled by path in kernel_ops._WALLED_PATHS. resolve:decision
         # has entity bits and the callback declares no scope, so [] without the
-        # walls would read them as unreachable against the floor of 0.
+        # walls would read them as unreachable against the floor.
         "/api/mcp": [],
         # Peer app lane: the six /api/peer/app routes are
         # reached through kernel_op (kernel_ops._EXPOSED_PREFIXES) with
@@ -1314,39 +1379,8 @@ def collect(root: Path) -> dict:
             return "/".join(segs[:4])
         return "/".join(segs[:3])
 
-    # kernel_op coverage is DERIVED from the enforcing module itself
-    # (runtime/kernel_ops.py) — shown surface ≡ enforced surface. A route
-    # counts as kernel_op-covered only when exposed, not walled, AND its
-    # scope translates to nonzero bits (or is unscoped); a walled path or a
-    # platform-domain scope inside a reviewed area derives as WALLED —
-    # deliberately outside host reach, tracked separately, never ratcheted.
-    from mastercode.runtime.kernel_ops import (  # noqa: E402
-        _EXPOSED_PREFIXES as _KO_EXPOSED, _WALLED_PATHS as _KO_WALLED,
-        _WALLED_OPS as _KO_WALLED_OPS,
-    )
-    from mastercode.runtime.meta_tool_caps import ENTITY_SCOPE_TO_BITS  # noqa: E402
-
     def _route_class(method: str, path: str, scope, area_declared) -> str:
-        if isinstance(area_declared, list) and \
-                any(t in _tool_names for t in area_declared):
-            return "covered"
-        if path in _KO_WALLED:
-            return "walled"
-        # Method-aware wall: a pair where reading is host work and writing is
-        # not (kernel_ops._WALLED_OPS). Classed WALLED, not unreachable —
-        # unreachable means nobody classified it; this one is classified, and
-        # walled is the class that is tracked and never ratcheted.
-        if (method.upper(), path) in _KO_WALLED_OPS:
-            return "walled"
-        if any(path == p or path.startswith(p + "/") for p in _KO_EXPOSED):
-            if scope is None or ENTITY_SCOPE_TO_BITS.get(scope, 0):
-                return "covered"
-            return "walled"  # exposed prefix but platform-domain scope
-        if area_declared is None:
-            return "unreviewed"
-        if scope is not None and not ENTITY_SCOPE_TO_BITS.get(scope, 0):
-            return "walled"  # reviewed area, platform-domain scope
-        return "unreachable"
+        return route_class(method, path, scope, area_declared, _tool_names)
 
     _areas: dict[str, dict] = {}
     for r in api_contract.get("routes", []):
@@ -1383,20 +1417,9 @@ def collect(root: Path) -> dict:
         tools = sorted(t for t in (declared or []) if t in _tool_names)
         if not tools and a["classes"].get("covered"):
             tools = ["kernel_op"]
-        # Area label: the gap class if one is present, else covered/walled/
-        # partial. Route-level sums below are the exact ratchet numbers.
-        for cls in ("unreviewed", "unreachable"):
-            if a["classes"].get(cls):
-                status = cls
-                break
-        else:
-            n_cov = a["classes"].get("covered", 0)
-            if n_cov == a["routes"]:
-                status = "covered"
-            elif n_cov:
-                status = "partial"  # covered + walled mix (e.g. sites/db)
-            else:
-                status = "walled"
+        # Route-level sums below are the exact ratchet numbers, whatever the
+        # area's label.
+        status = area_status(a["classes"], a["routes"])
         counts[status] = counts.get(status, 0) + 1
         for cls in sorted(a["classes"]):
             counts[f"routes_{cls}"] += a["classes"][cls]

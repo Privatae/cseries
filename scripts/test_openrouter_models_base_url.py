@@ -39,6 +39,12 @@ class _Resp:
     def read(self):
         return b'{"data": [{"id": "x/y", "name": "Y"}]}'
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
 
 class _Opener:
     def open(self, req, timeout=None):

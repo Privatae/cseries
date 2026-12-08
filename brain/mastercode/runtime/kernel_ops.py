@@ -480,15 +480,37 @@ def _walled_path_for(path: str) -> str | None:
     return None
 
 
+def exposure(method: str, path: str) -> str:
+    """How kernel_op treats (method, path), before the contract lookup:
+
+      'walled'    walled by path (the path or the template it falls under)
+                  or by method (_WALLED_OPS);
+      'outside'   under no exposed prefix;
+      'template'  under an exposed prefix, but the path takes an id
+                  (`{...}`). kernel_op matches exact contract paths, so a
+                  real id never matches and the template itself names
+                  nothing real: no call reaches the route;
+      'exposed'   a call reaches it.
+
+    exposed_route admits only 'exposed', and the capabilities ledger
+    (scripts/generate_capabilities.py) classes routes from this same
+    answer, so the ledger's "covered" is what kernel_op lets through."""
+    if _walled_path_for(path) is not None:
+        return "walled"
+    if (method.upper(), path) in _WALLED_OPS:
+        return "walled"
+    if not any(path == p or path.startswith(p + "/") for p in _EXPOSED_PREFIXES):
+        return "outside"
+    if "{" in path:
+        return "template"
+    return "exposed"
+
+
 def exposed_route(method: str, path: str) -> dict | None:
     """The contract row when (method, path) is exposed and not walled; else
-    None. Exact-match only — parameterized route templates are not exposed
-    in v1 (none of the exposed set carries a template)."""
-    if _walled_path_for(path) is not None:
-        return None
-    if (method.upper(), path) in _WALLED_OPS:
-        return None
-    if not any(path == p or path.startswith(p + "/") for p in _EXPOSED_PREFIXES):
+    None. Exact-match only: a route whose path takes an id is not exposed
+    (exposure() says 'template')."""
+    if exposure(method, path) != "exposed":
         return None
     return _contract().get((method.upper(), path))
 

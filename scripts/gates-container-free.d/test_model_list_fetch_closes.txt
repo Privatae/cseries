@@ -1,0 +1,2 @@
+# A failed OpenRouter model-list fetch (inference._build_model_catalog) closes its connection when the call returns: the response is read in a with-block, an HTTPError's response is closed, and the last error is kept as text, never as the exception whose traceback cycle held the socket until a GC cycle. Loopback server answering 500 with a Content-Length, collector off; no DB, no pod, no outside network.
+test_model_list_fetch_closes.py

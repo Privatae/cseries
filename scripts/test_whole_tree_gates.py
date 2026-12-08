@@ -70,6 +70,7 @@ WHOLE_TREE_REQUIRED = {
     "test_tools_split.py": "every runtime/tools_*.py",
     "test_no_runtime_ddl.py": "every .py file",
     "test_bundle_freshness.py": "every app's sources against its bundle",
+    "test_reachout.py": "every .py file under server/ and brain/, for a legacy app link",
 }
 # Helpers the gates import that read a whole path, and the path each declares
 # (`# gate-reads: <path>`), so a change there runs the gates that use them.

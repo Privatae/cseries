@@ -113,10 +113,14 @@ UPDATE_FIELDS = ("title", "problem", "context", "recommendation", "pushback",
 _SESSION_RE = re.compile(r"\b[0-9a-f]{32}\b")
 
 
-def _fit(text: str, cap: int, cuts: list | None = None, what: str = "") -> str:
+def _fit(text: str, cap: int, cuts: list | None = None, what: str = "", *,
+         whole_lines: bool = False) -> str:
     """`text` whole when it fits `cap`; else cut so that the cut text PLUS a
     marker saying how much was left out still fits `cap` (so the bridge's own
-    slice never removes the marker). A cut is recorded in `cuts`."""
+    slice never removes the marker). A cut is recorded in `cuts`.
+
+    `whole_lines`: the cut falls at the end of a line, for a list whose half
+    line would read as something else (an app's version 1.2.31 cut to 1.2.3)."""
     text = text or ""
     if len(text) <= cap:
         return text
@@ -124,6 +128,8 @@ def _fit(text: str, cap: int, cuts: list | None = None, what: str = "") -> str:
         return (f"\n…[{n:,} more characters not sent — a support ticket carries at "
                 f"most {cap:,} per field]")
     keep = max(0, cap - len(_marker(len(text))))
+    if whole_lines and text.rfind("\n", 0, keep + 1) > 0:
+        keep = text.rfind("\n", 0, keep + 1)   # the marker opens with its own line break
     out = text[:keep] + _marker(len(text) - keep)
     if cuts is not None:
         cuts.append({"field": what, "chars": len(text), "sent": keep})
@@ -355,10 +361,15 @@ async def _assemble_context(pool, eid: int, *, project_id: int | None,
         ]
     except Exception as e:
         log.debug("installed_applications read failed: %s", e)
+    # Fitted like every other item: a Host with a few hundred apps would
+    # otherwise send more than a ticket carries, and a receiver that refuses
+    # an item over its cap (rather than cut what the owner approved) would
+    # refuse the whole ticket.
     items.append({
         "key": "versions", "label": "Privatae Host version and installed apps",
         "kind": "versions",
-        "content": f"cseries {tag or 'unknown'}\n" + "\n".join(apps),
+        "content": _fit(f"cseries {tag or 'unknown'}\n" + "\n".join(apps), TEXT_CAP, cuts,
+                        "versions", whole_lines=True),
         "included": True,
     })
 

@@ -1370,6 +1370,10 @@ async def run_scoped_agent(
     total_tokens = 0
     total_tokens_in = 0
     total_tokens_out = 0
+    # Each model call's own prompt and reply length, in order. A prompt-length
+    # price tier is judged on ONE call's prompt, so the run's cost is priced
+    # call by call from these (agent_dispatch._est_cost), never from the sum.
+    round_calls: list[dict] = []
     rounds = 0
     final_text = ""
     run_error = None            # set when the run ends on a model/lane error
@@ -1828,6 +1832,8 @@ async def run_scoped_agent(
         total_tokens += int(result.get("tokens_used") or 0)
         total_tokens_in += int(result.get("prompt_tokens") or 0)
         total_tokens_out += int(result.get("completion_tokens") or 0)
+        round_calls.append({"in": int(result.get("prompt_tokens") or 0),
+                            "out": int(result.get("completion_tokens") or 0)})
         # The trim keeps a realistic reply free (context_budget.reply_reserve),
         # never the output limit: the limit governs each request, clamped by
         # the gateway to the room that call's input leaves.
@@ -2027,6 +2033,7 @@ async def run_scoped_agent(
         "tokens": total_tokens,
         "tokens_in": total_tokens_in,
         "tokens_out": total_tokens_out,
+        "calls": round_calls,
         "rounds": rounds,
         "model": eff_model,
         "lane": eff_provider,   # back-compat key — carries the PROVIDER id

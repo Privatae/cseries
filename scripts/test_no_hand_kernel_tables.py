@@ -157,6 +157,13 @@ ALLOW = {
        "the older backup's own column, added in the pre-v235 clone it is dumped from, which the restore "
        "must add for the load (or refuse, for a type that is not a built-in one)"
        for c in ("invented_extra", "invented_dom_col", "invented_row")},
+    # The limit-card migration's own proof: drop its index on the gate's
+    # throwaway database, plant the duplicate a Host that lost the race before
+    # the index could hold, and re-run v258 to show it dismisses the older card
+    # and builds the index over what is left. Excused for that drop only.
+    ("scripts/test_user_limits.py", "uq_entity_tickets_open_limit_proposal", "drops (an index)"):
+        "drops v258's index on the gate's throwaway database so v258 can be re-run over a planted "
+        "duplicate open card; the migration rebuilding it is the case under test",
     # The credential audit rollup test's crash trigger, on its own copy
     # (tables from init-db.sql and v205).
     **{("scripts/test_vault_audit_rollup_pg.py", "vault_audit_rollup", a):

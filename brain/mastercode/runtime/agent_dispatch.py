@@ -55,7 +55,8 @@ async def _as_agent(coro):
 
 
 
-def _est_cost(model_id: str, tokens_in: int, tokens_out: int) -> float | None:
+def _est_cost(model_id: str, tokens_in: int, tokens_out: int,
+              calls: list | None = None) -> float | None:
     """The tray's $ estimate for one agent run, from the SAME catalog the rest
     of the platform prices against — or None when that catalog cannot price the
     model, in which case the surfaces say "unpriced" and no number is invented.
@@ -91,11 +92,38 @@ def _est_cost(model_id: str, tokens_in: int, tokens_out: int) -> float | None:
     them: run_scoped_agent returns tokens_in/tokens_out only, so the cache
     kwargs would be a guess. Zero is the default there, which yields exactly
     the whole-input-at-input-rate number — the honest reading of what this
-    caller actually knows."""
+    caller actually knows.
+
+    PRICED CALL BY CALL. A model with prompt-length tiers (Claude Haiku 5.5:
+    a prompt of 100,000 tokens or more pays a second, higher rate set) is
+    priced on ONE call's prompt (ModelPrice.tier_for). The run's tokens_in is
+    the sum over its rounds, so three 40k-token rounds priced as one total read
+    as a 120k prompt at the higher rates. `calls` is run_scoped_agent's
+    per-round list ({"in", "out"} each); each round is priced on its own, the
+    way inference._tiered_turn_cost prices a Host turn. It is used only when
+    it accounts for exactly the tokens being priced; otherwise (an older
+    return, a round the meter missed) the totals are priced as before."""
     try:
         from server.routes.inference import estimate_call_cost_usd
-        return estimate_call_cost_usd(model_id, int(tokens_in or 0),
-                                      int(tokens_out or 0))
+        t_in, t_out = int(tokens_in or 0), int(tokens_out or 0)
+        parts = None
+        if isinstance(calls, list) and calls:
+            try:
+                parts = [(int(c.get("in") or 0), int(c.get("out") or 0)) for c in calls]
+            except (AttributeError, TypeError, ValueError):
+                parts = None
+            if parts is not None and (sum(n for n, _ in parts) != t_in
+                                      or sum(o for _, o in parts) != t_out):
+                parts = None
+        if not parts:
+            return estimate_call_cost_usd(model_id, t_in, t_out)
+        total = 0.0
+        for n_in, n_out in parts:
+            usd = estimate_call_cost_usd(model_id, n_in, n_out)
+            if usd is None:
+                return None
+            total += usd
+        return round(total, 8)
     except Exception as e:                    # noqa: BLE001 — telemetry only
         log.debug("tray cost estimate unavailable for %s: %s", model_id, e)
         return None
@@ -205,7 +233,7 @@ def _finalize_record(out: dict, provider, model, system_preamble=None) -> dict:
         "tokens_in": tin,
         "tokens_out": tout,
         "rounds": int(out.get("rounds") or 0),
-        "est_cost_usd": _est_cost(eff_model, tin, tout),
+        "est_cost_usd": _est_cost(eff_model, tin, tout, out.get("calls")),
         "model": eff_model,                        # the model that actually ran
         "system_prompt": (system_preamble or ""),  # the host-written prompt used
         "verdict": verdict,

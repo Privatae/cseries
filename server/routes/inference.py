@@ -12,6 +12,7 @@ Roles: chat, embedding, image, image_gen (ROLES below).
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -1425,6 +1426,7 @@ def _or_max_output(m: dict) -> int | None:
 def _build_model_catalog() -> dict:
     """Blocking catalog build (Ollama + OpenRouter HTTP). Runs in a worker
     thread via asyncio.to_thread — never call directly from the event loop."""
+    import urllib.error
     import urllib.request
 
     # Local models come from the heartbeat table (_table_local_models),
@@ -1463,8 +1465,8 @@ def _build_model_catalog() -> dict:
     last_err = None
     for attempt in range(3):
         try:
-            resp = opener.open(req, timeout=10)
-            body = json.loads(resp.read())
+            with opener.open(req, timeout=10) as resp:
+                body = json.loads(resp.read())
             for m in body.get("data", []):
                 mid = m.get("id")
                 if not mid:
@@ -1519,7 +1521,14 @@ def _build_model_catalog() -> dict:
             fetch_ok = True
             break
         except Exception as e:
-            last_err = e
+            # Kept as text, never the exception: an HTTPError holds the
+            # response and its socket, and its traceback holds this frame,
+            # so keeping it here would keep the connection open until a GC
+            # cycle ran. The response is closed now, too.
+            if isinstance(e, urllib.error.HTTPError):
+                with contextlib.suppress(Exception):
+                    e.close()
+            last_err = f"{type(e).__name__}: {e}"
             openrouter_models = []  # partial parse on a mid-read failure — start clean
             if attempt < 2:
                 time.sleep(0.5 * (attempt + 1))
@@ -3146,7 +3155,8 @@ async def _direct_models(p: str) -> tuple[list, str | None]:
         proxies = urllib.request.getproxies()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
         req = urllib.request.Request(url, headers=headers)
-        return json.loads(opener.open(req, timeout=15).read())
+        with opener.open(req, timeout=15) as resp:
+            return json.loads(resp.read())
 
     def _fetch():
         # Per-KEY base: kimi subscription keys authenticate on the coding base,
@@ -3629,6 +3639,29 @@ def _harness_has_login(harness_id: str) -> bool:
     return bool(spec is not None and getattr(spec, "login_argv", None))
 
 
+# The price keys an OpenRouter catalog row carries, copied together wherever a
+# row is priced from the catalog. The cache rates and the prompt-length tiers
+# travel with the price they belong to: a row that took the input rate and
+# dropped the rest would show Claude Haiku 5.5 at its short-prompt price only,
+# never the price a prompt of 100,000 tokens or more pays.
+OR_PRICE_KEYS = ("input_per_token", "output_per_token",
+                 "cache_read_per_token", "cache_write_per_token", "price_tiers")
+
+
+def or_price_fields(m: dict) -> dict:
+    """The price keys of one OpenRouter catalog row (OR_PRICE_KEYS). The two
+    base rates are always present (None when unpublished, as the join always
+    wrote them); the rest only where the row has them. Tiers are copied, so
+    an edit to one row never reaches the cached catalog."""
+    out = {"input_per_token": m.get("input_per_token"),
+           "output_per_token": m.get("output_per_token")}
+    for k in OR_PRICE_KEYS[2:]:
+        if k in m:
+            v = m[k]
+            out[k] = [dict(t) for t in v if isinstance(t, dict)] if k == "price_tiers" else v
+    return out
+
+
 async def _build_coding_matrix(*, kick_catalogs: bool = False) -> dict:
     """ONE resolution for the coding matrix: every harness, its band, the
     key it actually runs on, the models that key's provider serves, its
@@ -3709,10 +3742,7 @@ async def _build_coding_matrix(*, kick_catalogs: bool = False) -> dict:
     cat = _CATALOG_CACHE["data"] or {}
     for m in cat.get("openrouter_models", []):
         if m.get("id"):
-            or_prices[m["id"]] = (
-                m.get("input_per_token"), m.get("output_per_token"),
-                {k: m[k] for k in ("cache_read_per_token", "cache_write_per_token")
-                 if k in m})
+            or_prices[m["id"]] = or_price_fields(m)
 
     async def _models_for(h: str, entry_id: str, provider: str | None) -> tuple[list, str | None]:
         if h == "claude-code":
@@ -3737,13 +3767,7 @@ async def _build_coding_matrix(*, kick_catalogs: bool = False) -> dict:
                 m: dict = dict(r)
                 if provider == "openrouter" and "input_per_token" not in m \
                         and m.get("id") in or_prices:
-                    _op = or_prices[m["id"]]
-                    m["input_per_token"], m["output_per_token"] = _op[0], _op[1]
-                    # The cache rates travel with the price they belong to, or
-                    # this row would claim an input rate and silently drop the
-                    # cache rate that goes with it.
-                    for _k, _v in (_op[2] or {}).items():
-                        m[_k] = _v
+                    m.update(or_prices[m["id"]])
                 out.append(m)
             return out, err
         if h == "codex":
@@ -4925,7 +4949,8 @@ async def get_provider_balances(fresh: bool = False):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
         req = urllib.request.Request(url, headers={
             "Authorization": f"Bearer {key}", "User-Agent": "cseries-kernel/0.13"})
-        return json.loads(opener.open(req, timeout=10).read())
+        with opener.open(req, timeout=10) as resp:
+            return json.loads(resp.read())
 
     out: list[dict] = []
     from server.vault.providers import borrows_credential

@@ -353,9 +353,10 @@ def _example_faults(examples: list[tuple[str, str]]) -> list[str]:
             bad.append(f"{cid}: {raw} is not JSON")
             continue
         method, path = str(args.get("method", "GET")), str(args.get("path", ""))
-        # A template is in the contract under its own name, so exposed_route
-        # admits it literally; the call a model makes carries a real id, and
-        # exposure is exact-match, so that call is refused.
+        # A template is not a call: the call a model makes carries a real id,
+        # and kernel_op matches exact paths, so that call is refused
+        # (kernel_ops.exposure says 'template', and exposed_route refuses the
+        # template itself too). Named here so the fault says why.
         if "{" in path:
             bad.append(f"{cid}: {method} {path} is a template, not a call")
         elif _ko.exposed_route(method, path) is None:
@@ -373,7 +374,7 @@ try:
     check("each kernel_op example names an exposed, unwalled route with that method",
           not _bad, "; ".join(_bad[:8]))
     _tmpl = next(((m, p) for (m, p) in _ko._contract_cache
-                  if "{" in p and _ko.exposed_route(m, p) is not None), None)
+                  if _ko.exposure(m, p) == "template"), None)
     if _tmpl:
         check("a templated kernel_op example is refused by this check",
               bool(_example_faults([("synthetic", json.dumps({"method": _tmpl[0], "path": _tmpl[1]}))])),

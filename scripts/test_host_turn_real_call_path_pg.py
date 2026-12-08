@@ -82,7 +82,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import gc
 import json
 import logging
 import os
@@ -584,10 +583,6 @@ async def main(dsn: str) -> int:
         with contextlib.suppress(Exception):
             from mastercode.provider_gateway import close_all_sessions
             await close_all_sessions()
-        # The Host's model-list fetch (urllib) keeps its last failed attempt's
-        # response, and with it a socket, in an exception cycle. Collect it
-        # while the fake is still up, so that client closes before the server.
-        gc.collect()
         await runner.cleanup()
 
     print()

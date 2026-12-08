@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# gate-scope: whole-tree — every .py file under server/ and brain/, for a legacy app link
 """Reach-out: the dispatcher fires once, and only when it should.
 
 Runs as pytest AND as a plain script in the

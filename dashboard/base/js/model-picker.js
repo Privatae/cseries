@@ -102,20 +102,48 @@
         return ' <span class="cseries-pill ok" title="Passed the platform\'s admission bench for tool use under the current suite.">validated</span>';
     }
 
+    // PROMPT-LENGTH TIERS (price_tiers on a catalog row; server/routes/
+    // inference.py _or_price_tiers). A prompt at or over a tier's minimum pays
+    // that tier's rates for the whole call (Claude Haiku 5.5: 100,000 tokens).
+    // A tier that restates only one rate keeps the base rate for the other,
+    // as the server's estimator reads it (cached_model_prices). One entry per
+    // tier: {from: '100k', i, o} in $ per 1M tokens.
+    function priceTiers(m) {
+        const bi = perM(m.input_per_token), bo = perM(m.output_per_token);
+        return (Array.isArray(m.price_tiers) ? m.price_tiers : [])
+            .filter((t) => t && Number.isFinite(Number(t.min_prompt_tokens)))
+            .map((t) => {
+                const n = Number(t.min_prompt_tokens);
+                const ti = perM(t.input_per_token), to = perM(t.output_per_token);
+                return {
+                    from: n >= 1000 && n % 1000 === 0 ? (n / 1000) + 'k' : n.toLocaleString('en-US'),
+                    i: ti == null ? (bi == null ? 0 : bi) : ti,
+                    o: to == null ? (bo == null ? 0 : bo) : to,
+                };
+            });
+    }
+    function tierText(m) {
+        return priceTiers(m).map((t) => fmtUsd(t.i) + ' / ' + fmtUsd(t.o)
+            + ' from ' + t.from + ' tokens').join('; ');
+    }
     function formatPrice(m) {
         if (m.provider === 'local') return 'free';
         if (m.subscription) return 'subscription';   // flat plan — no per-token price exists
         const i = perM(m.input_per_token), o = perM(m.output_per_token);
         if (i == null && o == null) return '—';
         if (i === 0 && o === 0) return 'free';
-        return fmtUsd(i == null ? 0 : i) + ' / ' + fmtUsd(o == null ? 0 : o);
+        const base = fmtUsd(i == null ? 0 : i) + ' / ' + fmtUsd(o == null ? 0 : o);
+        const tiers = tierText(m);
+        return tiers ? base + '; ' + tiers : base;
     }
     // Per-cell provenance: where the number came from when it isn't the
     // provider's own API (first-party list prices ride the OpenRouter catalog).
     function priceTitle(m) {
         if (m.subscription) return 'Included in your subscription plan';
-        if (m.price_source) return '$ per 1M tokens — ' + m.price_source;
-        return '$ per 1M tokens — input / output';
+        const tiers = priceTiers(m).length
+            ? '. A prompt at or over a listed length pays that price for the whole call.' : '';
+        if (m.price_source) return '$ per 1M tokens — ' + m.price_source + tiers;
+        return '$ per 1M tokens — input / output' + tiers;
     }
 
     function formatCreated(ts) {
@@ -157,6 +185,7 @@
                 context_length: m.context_length || 0,
                 input_per_token: m.input_per_token,
                 output_per_token: m.output_per_token,
+                price_tiers: m.price_tiers,
                 created: m.created || 0,
                 modality: modalityOf(m),
                 description: m.description || '',
@@ -1789,6 +1818,7 @@
                     context_length: m.context_length || 0,
                     input_per_token: m.input_per_token,
                     output_per_token: m.output_per_token,
+                    price_tiers: m.price_tiers,
                     // Together only: whether the provider actually serves this
                     // model right now. needs_endpoint rows are still listed and
                     // still starrable — the backend marks, never filters,
@@ -2825,7 +2855,9 @@
             const priceTag = (mm) => {
                 const i = perM(mm.input_per_token), o = perM(mm.output_per_token);
                 if (i == null && o == null) return '';
-                return ` — ${fmtUsd(i == null ? 0 : i)}/${fmtUsd(o == null ? 0 : o)} per M`;
+                const tiers = tierText(mm);
+                return ` — ${fmtUsd(i == null ? 0 : i)}/${fmtUsd(o == null ? 0 : o)} per M`
+                    + (tiers ? ` (${tiers})` : '');
             };
             const modelOptions = (row, cur) => {
                 const known = !cur || (row.models || []).some((mm) => mm.id === cur);

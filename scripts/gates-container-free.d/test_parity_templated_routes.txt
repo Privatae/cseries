@@ -1,0 +1,2 @@
+# The host-parity ledger counts a route covered only when kernel_op lets a call through: generate_capabilities.route_class and kernel_ops.exposed_route both read kernel_ops.exposure, so a route under an exposed prefix whose path takes an id derives unreachable (kernel_op calls exact paths), a concrete path under a templated wall derives walled, and an area the Host reaches in part is labelled partial with a card line saying how many of its routes it cannot call. Imports the tree's kernel_ops and generator functions; no DB, no network.
+test_parity_templated_routes.py

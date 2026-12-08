@@ -1,0 +1,2 @@
+# The versions item a support ticket offers (support._assemble_context: the Host's version and one line per installed app) is fitted to a ticket's cap (TEXT_CAP) like every other item, cut at a line's end (a half line would name a version the app is not on), the cut marked in the item and named in the draft's cuts, so a Host with many apps is never refused by a receiver that will not cut what the owner approved. Stub database; no pod.
+test_support_versions_fit.py

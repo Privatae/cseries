@@ -52,6 +52,8 @@ log = logging.getLogger("mastercode.user_limits")
 LIMITS_KEY = "limits"          # behavioral_params["limits"] = {name: value}
 PROPOSAL_KIND = "limit_change_proposal"   # = server/routes/tickets.LIMIT_CHANGE_PROPOSAL_KIND
 PAYLOAD_KEY = "limit_change"
+# One open card per (entity, limit): migrations/v258_limit_proposal_ticket_unique.sql
+PROPOSAL_UNIQUE_INDEX = "uq_entity_tickets_open_limit_proposal"
 OPT_APPLY = "apply"
 OPT_KEEP = "keep"
 REASON_MAX = 600
@@ -524,14 +526,20 @@ async def propose(pool, entity_id: int, name: str, raw: Any, reason: str = "") -
     proposed = in_force_after(name, stored)
     if proposed == current:
         return {"status": "error", "error": f"{name} is already {shown_state(name, current)}"}
-    open_id = await pool.fetchval(
-        "SELECT id FROM entity_tickets WHERE entity_id = $1 AND status = 'open' "
-        "AND metadata->>'kind' = $2 AND metadata->$3::text->>'name' = $4 "
-        "ORDER BY id DESC LIMIT 1",
-        int(entity_id), PROPOSAL_KIND, PAYLOAD_KEY, name)
-    if open_id:
+    async def open_card():
+        return await pool.fetchval(
+            "SELECT id FROM entity_tickets WHERE entity_id = $1 AND status = 'open' "
+            "AND metadata->>'kind' = $2 AND metadata->$3::text->>'name' = $4 "
+            "ORDER BY id DESC LIMIT 1",
+            int(entity_id), PROPOSAL_KIND, PAYLOAD_KEY, name)
+
+    def waiting(open_id) -> dict:
         return {"status": "error",
                 "error": f"a card for {name} is already waiting on the person (ticket {open_id})"}
+
+    open_id = await open_card()
+    if open_id:
+        return waiting(open_id)
     why_txt = " ".join(str(reason or "").split())[:REASON_MAX]
     sitrep = (f"Change the limit on {lim.label[0].lower() + lim.label[1:]} from "
               f"{shown_state(name, current)} to {shown_state(name, proposed)}?"
@@ -544,12 +552,31 @@ async def propose(pool, entity_id: int, name: str, raw: Any, reason: str = "") -
          "consequence": f"It stays {shown_state(name, current)}. {lim.on_hit}"},
     ]
     from server.routes import tickets as _tk
-    t = await _tk.create_ticket_service(
-        pool, entity_id, source="runtime", sitrep=sitrep, options=options,
-        context={"reason": why_txt, "limit": name}, priority=60,
-        metadata={"kind": PROPOSAL_KIND,
-                  PAYLOAD_KEY: {"name": name, "value": stored, "base": current},
-                  "user_only": True, "no_pattern": True})
+    try:
+        t = await _tk.create_ticket_service(
+            pool, entity_id, source="runtime", sitrep=sitrep, options=options,
+            context={"reason": why_txt, "limit": name}, priority=60,
+            metadata={"kind": PROPOSAL_KIND,
+                      PAYLOAD_KEY: {"name": name, "value": stored, "base": current},
+                      "user_only": True, "no_pattern": True})
+    except Exception as e:  # noqa: BLE001
+        # Two proposals for the same limit at once (two run threads) both
+        # passed the read above; the partial unique index (migration v258)
+        # lets exactly one insert land. The loser answers with the winner's card.
+        # Only THAT index: any other unique violation on the insert (a ticket
+        # id sequence behind its rows after a restore) is a real failure, and
+        # answering "a card is already waiting" would hide it.
+        if type(e).__name__ != "UniqueViolationError" \
+                or getattr(e, "constraint_name", None) != PROPOSAL_UNIQUE_INDEX:
+            raise
+        won = await open_card()
+        if won:
+            return waiting(won)
+        # The winner's card was answered between the failed insert and this
+        # read: no card is waiting, and the limit may already have changed.
+        return {"status": "error",
+                "error": (f"a card for {name} was just filed and has already been answered; "
+                          f"read the limit again before proposing a change")}
     tid = t.get("id") or t.get("ticket_id")
     return {"status": "ok", "result": {
         "ticket_id": tid, "ask": {"ticket_id": tid, "sitrep": sitrep, "options": options},

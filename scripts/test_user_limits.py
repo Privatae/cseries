@@ -17,8 +17,9 @@ person decides.
      Workbench and refuses the Host's token and a community app's; the Host's
      `limits` tool has no op that writes; a POST /api/tickets cannot forge an
      applying card;
-  P  (real database) propose files ONE card locked to the person; the Host
-     cannot decide it; the person's 'apply' writes the value, 'keep' writes
+  P  (real database) propose files ONE card locked to the person, and eight
+     proposals for one limit at once still file one (the v258 index; the
+     losers answer with the winner's card); the Host cannot decide it; the person's 'apply' writes the value, 'keep' writes
      nothing, and a card filed before the limit changed writes nothing;
      write() edits only its own key; a hit is recorded and read back.
 
@@ -409,6 +410,86 @@ async def pg_checks(dsn: str) -> None:
         await TK.decide_ticket_service(pool, 1, tid, option_id="apply", actor="user", deliver_answer=False)
         check(UL.value("build.idle_minutes", await UL.read_bp(pool, 1)) == 45.0,
               "a card filed before the limit changed writes nothing")
+
+        # The insert race: several run threads propose the same limit at
+        # once. Each reads "no open card" before any insert lands; the
+        # partial unique index (migration v258) lets one insert through and
+        # every other caller answers with that card.
+        racers = await asyncpg.create_pool(dsn, min_size=8, max_size=8)
+        try:
+            outs = await asyncio.gather(*(UL.propose(racers, 1, "build.auto_repairs", 7, "")
+                                          for _ in range(8)))
+        finally:
+            await racers.close()
+        open_ids = [r["id"] for r in await pool.fetch(
+            "SELECT id FROM entity_tickets WHERE entity_id = 1 AND status = 'open' "
+            "AND metadata->>'kind' = $1 AND metadata->'limit_change'->>'name' = $2",
+            UL.PROPOSAL_KIND, "build.auto_repairs")]
+        ok = [o for o in outs if o.get("status") == "ok"]
+        check(len(open_ids) == 1, "eight proposals for one limit at once file ONE card", open_ids)
+        check(len(ok) == 1 and all(
+            f"(ticket {open_ids[0] if open_ids else None})" in o.get("error", "")
+            for o in outs if o is not ok[0]),
+            "...and every other caller answers with that card", outs)
+        # A Host that lost the race before the index holds two open cards for
+        # one limit; the migration dismisses the older and keeps the newest.
+        mig = (ROOT / "migrations/v258_limit_proposal_ticket_unique.sql").read_text()
+        await pool.execute("DROP INDEX uq_entity_tickets_open_limit_proposal")
+        await pool.execute(  # the older twin: a smaller id than the open card
+            "INSERT INTO entity_tickets (id, entity_id, source, sitrep, options, metadata) "
+            "VALUES ((SELECT min(id) - 1 FROM entity_tickets), 1, 'runtime', 'older', "
+            "'[{\"id\":\"apply\",\"label\":\"A\"}]'::jsonb, $1::jsonb)",
+            json.dumps({"kind": UL.PROPOSAL_KIND,
+                        UL.PAYLOAD_KEY: {"name": "build.auto_repairs", "value": 9}}))
+        await pool.execute(mig)
+        rows = {r["id"]: r["status"] for r in await pool.fetch(
+            "SELECT id, status FROM entity_tickets WHERE entity_id = 1 "
+            "AND metadata->>'kind' = $1 AND metadata->'limit_change'->>'name' = $2",
+            UL.PROPOSAL_KIND, "build.auto_repairs")}
+        check([i for i, s in rows.items() if s == "open"] == open_ids and "dismissed" in rows.values(),
+              "the migration keeps the newest open card and dismisses an older twin", rows)
+        check(await pool.fetchval("SELECT 1 FROM pg_indexes WHERE indexname = "
+                                  "'uq_entity_tickets_open_limit_proposal'") == 1,
+              "...and the index is built over what is left", rows)
+        await pool.execute(mig)
+        check({r["id"]: r["status"] for r in await pool.fetch(
+            "SELECT id, status FROM entity_tickets WHERE entity_id = 1 "
+            "AND metadata->>'kind' = $1 AND metadata->'limit_change'->>'name' = $2",
+            UL.PROPOSAL_KIND, "build.auto_repairs")} == rows,
+              "...and running it again changes nothing")
+        # Only the v258 index means "the other caller won". A different unique
+        # violation on the insert (here the ticket id sequence behind its rows,
+        # as after a restore) is a failure the caller must see, never an
+        # answer that a card is waiting when none is.
+        seq = await pool.fetchval("SELECT pg_get_serial_sequence('entity_tickets', 'id')")
+        taken = await pool.fetchval("SELECT max(id) FROM entity_tickets")
+        await pool.execute("SELECT setval($1, $2, false)", seq, taken)
+        try:
+            res = await UL.propose(pool, 1, "build.chain_phases", 5, "")
+            got = ("returned", res)
+        except Exception as e:  # noqa: BLE001
+            got = ("raised", f"{type(e).__name__} {getattr(e, 'constraint_name', '')}")
+        finally:
+            await pool.execute("SELECT setval($1, (SELECT max(id) FROM entity_tickets))", seq)
+        check(got[0] == "raised" and "limit_proposal" not in got[1],
+              "another unique violation on the insert is raised, not read as a waiting card", got)
+        # Lost the race, and the person answered the winner's card before the
+        # loser re-read: no card is open. The answer must not name a ticket.
+        class UniqueViolationError(Exception):
+            constraint_name = UL.PROPOSAL_UNIQUE_INDEX
+        from server.routes import tickets as _TKmod
+        real_create = _TKmod.create_ticket_service
+
+        async def _collides(*a, **kw):
+            raise UniqueViolationError("duplicate key")
+        _TKmod.create_ticket_service = _collides
+        try:
+            res = await UL.propose(pool, 1, "build.chain_phases", 6, "")
+        finally:
+            _TKmod.create_ticket_service = real_create
+        check(res.get("status") == "error" and "ticket None" not in res.get("error", "")
+              and "already been answered" in res.get("error", ""),
+              "a lost race whose winning card was already answered names no ticket", res)
 
         from server.bridge import memory_handlers as MH
         r = await MH.handle_calendar_append({

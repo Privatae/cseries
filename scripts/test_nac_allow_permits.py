@@ -108,6 +108,8 @@ class _Conn:
         return 11
 
     async def execute(self, q, *a):
+        if "pg_advisory_xact_lock" in q:   # a lock is no write: the checks read writes in order
+            return "SELECT 1"
         self.executed.append((q, a))
         status = self.updates.pop(0) if self.updates else "UPDATE 1"
         if not status.endswith(" 0"):

@@ -62,6 +62,8 @@ import {
 } from "@/lib/book-index";
 import { withApprovalLine, withoutApprovalLine } from "@/lib/code-approval";
 import { applyPlace } from "@/lib/project-groups";
+import { pageLoadId, tabStore } from "@/lib/kept-words";
+import { dropStart, keepStart, reloadedStart } from "@/lib/pending-start";
 import { latestBuild, latestBuildKey } from "@/lib/strands";
 import type {
   ApprovalLineEvent,
@@ -187,7 +189,13 @@ export function BookApp() {
   // The words that start a new page from the Index ("new" mode), until the
   // pane that shows the page has taken them as its first message (ChatPane
   // firstMessage).
-  const [firstMessage, setFirstMessage] = useState<{ projectId: number; text: string; nonce: number } | null>(null);
+  // `requestId` names the start kept across a reload (lib/pending-start.ts).
+  const [firstMessage, setFirstMessage] = useState<
+    { projectId: number; text: string; nonce: number; requestId?: string } | null
+  >(null);
+  // This page load, so a kept start is told apart from a reload's.
+  const pageLoadRef = useRef<string>("");
+  if (!pageLoadRef.current) pageLoadRef.current = pageLoadId();
   // An archived page that could not come back when written on: why.
   const [restoreRefused, setRestoreRefused] = useState<{ id: number; reason: string } | null>(null);
   const [startOpen, setStartOpen] = useState(false);
@@ -706,10 +714,15 @@ export function BookApp() {
       // Made with the words' secret shapes cut (startWords): the words
       // themselves go only to the page's own pane, below.
       const { title, description } = startWords(text);
-      const r = await createProject(title, description);
+      // Kept until the page's pane takes the words, so a reload before then
+      // makes no second page and loses no message (resumeStart below).
+      keepStart(tabStore(), { requestId, text, title, description, page: pageLoadRef.current, at: Date.now() });
+      const r = await createProject(title, description, undefined, undefined, requestId);
       const o = startOutcome(r, title);
       setIndexPick({ ...out, outcome: o });
       if (!r.ok || o.kind !== "landed") {
+        // The Index shows what it came to, and a retry there reuses the id.
+        dropStart(tabStore(), requestId);
         // The Index says what it came to; closed meanwhile, a notice does.
         if (!indexOpenRef.current) {
           pushNotice({ title: "Your message from the Index", message: outcomeLine(o), level: "error" });
@@ -725,7 +738,7 @@ export function BookApp() {
           ? cur
           : [{ id, name: o.name, description, status: "planning", bucket_id: null, last_activity_at: at }, ...cur],
       );
-      setFirstMessage({ projectId: id, text, nonce: Date.now() });
+      setFirstMessage({ projectId: id, text, nonce: Date.now(), requestId });
       goTo(id);
       void loadRows();
       if (r.data.repo_note) {
@@ -734,6 +747,35 @@ export function BookApp() {
     },
     [loadRows, goTo, setIndexPick, pushNotice],
   );
+
+  // A page started from the Index whose pane had not taken the words when the
+  // page reloaded: made again under the same request id, which the server
+  // answers with the page the first request made (or makes it, when the
+  // first never arrived), and the words go as its first message.
+  useEffect(() => {
+    const kept = reloadedStart(tabStore(), pageLoadRef.current);
+    if (!kept) return;
+    let alive = true;
+    void (async () => {
+      const r = await createProject(kept.title, kept.description, undefined, undefined, kept.requestId);
+      if (!alive) return;
+      const o = startOutcome(r, kept.title);
+      if (!r.ok || o.kind !== "landed") {
+        dropStart(tabStore(), kept.requestId);
+        pushNotice({ title: "Your message from the Index", message: outcomeLine(o), level: "error" });
+        return;
+      }
+      const id = o.projectId;
+      setFirstMessage({ projectId: id, text: kept.text, nonce: Date.now(), requestId: kept.requestId });
+      if (bootedRef.current || openRef.current != null) goTo(id);
+      else requestedRef.current = id;
+      void loadRows();
+    })();
+    return () => {
+      alive = false;
+    };
+    // Once per page load.
+  }, []);
 
   // The Host could not pick, and the person did: the page, with the
   // message in its box to send.
@@ -967,7 +1009,14 @@ export function BookApp() {
                     onApprovalLineDone={approvalLineDone}
                     onApprovalsChanged={() => setApprovalsTick((t) => t + 1)}
                     onDeliveryMissed={onDeliveryMissed}
-                    onFirstMessageTaken={(nonce) => setFirstMessage((cur) => (cur?.nonce === nonce ? null : cur))}
+                    onFirstMessageTaken={(nonce) => {
+                      // Dropped before the words are sent: a reload from here
+                      // on never sends them again (lib/pending-start.ts).
+                      if (firstMessage?.nonce === nonce && firstMessage.requestId) {
+                        dropStart(tabStore(), firstMessage.requestId);
+                      }
+                      setFirstMessage((cur) => (cur?.nonce === nonce ? null : cur));
+                    }}
                     onThreadMoved={(move) => {
                       // The turn's work landed in another project, so the
                       // kernel filed it there (runtime/turn_home.py): follow it

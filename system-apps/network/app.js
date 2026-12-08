@@ -2549,9 +2549,9 @@
             const deny = Array.isArray(r.deny) ? r.deny : [];
             const widening = ops.length > 0;  // a deny-only grant tightens — free
             props.push({
-                kind: 'grant', id: r.id, name: 'Management grant',
+                kind: 'grant', id: r.id, name: `Management permission ${grantNumber(r)}`,
                 pillCls: widening ? 'info' : 'deny', pillLbl: widening ? 'grant' : 'deny only', widening,
-                rule: grantRule(r, false),  // the card escapes p.rule itself
+                rule: grantLabel(r) + ' — ' + grantRule(r, false),  // the card escapes p.rule itself
                 why: grantWords(r) + (widening
                     ? ` Your agent asks for rights to run [ ${ops.map(esc).join(', ')} ] on <strong>${esc(r.server)}</strong>${deny.length ? `, and never [ ${deny.map(esc).join(', ')} ] — a deny wins over any allow` : ''}. Management is default-deny, so without this grant it has none. Every command run under a grant is audited. Granting rights is a widen — it asks for your code.`
                     : ` Your agent proposes forbidding [ ${deny.map(esc).join(', ')} ] on <strong>${esc(r.server)}</strong>, whatever other grants allow. This only tightens — no code needed.`),
@@ -3078,6 +3078,24 @@
     function grantExpired(g) {
         return !!g && !isDraft(g) && g.expired === true;
     }
+    // A draft nobody answered within its day (nac_commit.MGMT_DRAFT_TTL_S): the server lists
+    // it as `lapsed`, refuses to approve it, and it no longer counts as waiting.
+    function grantLapsed(g) { return !!g && g.status === 'lapsed'; }
+    // Ended: applies nothing now and asks nothing of the person, so it leaves the main list
+    // for the collapsed "Ended" section under it.
+    function grantEnded(g) { return grantExpired(g) || grantLapsed(g); }
+    // The words that lead a permission's card: its number, then the server's plain label
+    // (the machine and what it allows, grant_vocab.allows_words), then when it ends. The
+    // exact tokens stay on the line under it (grantRule). Plain text; the caller escapes.
+    function grantNumber(g) { return '#' + String(g && (g.number != null ? g.number : g.id)); }
+    function grantLabel(g) {
+        const base = (g && g.label) || (g && (g.server === '*' ? 'every machine' : g.server)) || '';
+        let ends = '';
+        if (grantLapsed(g)) ends = 'lapsed unanswered';
+        else if (isDraft(g)) ends = g.lapses_at ? 'waiting for you, lapses ' + fmtAhead(new Date(g.lapses_at)) : 'waiting for you';
+        else ends = fmtExpiry(g.expires_at, grantExpired(g)).replace(/^expires /, 'ends ');
+        return `${base} · ${ends}`;
+    }
     // Revoking an APPROVED grant that holds a deny list widens (the user's "do NOT"
     // stops holding) — it asks for the code, like removing an approved egress deny. An
     // expired grant's "do NOT" already stopped holding, so removing it is free. The server's
@@ -3093,6 +3111,7 @@
     // lifts that limit, which asks for the code).
     function grantRemoveConfirm(g, widening) {
         if (g && isDraft(g)) return 'Decline this draft? It was never in force, so the host loses nothing.';
+        if (grantLapsed(g)) return 'Remove this lapsed draft? It was never in force, so the host loses nothing.';
         if (grantExpired(g)) return 'Remove this expired grant? It stopped applying when it expired, so the host loses nothing and its "do NOT" is already not holding.';
         return widening
             ? 'Revoke this grant? It carries your "do NOT", so revoking it asks for your code.'
@@ -3165,64 +3184,90 @@
     }
 
     // ── MANAGEMENT GRANTS — default-deny; approved + drafts inline. ──
+    // Each card leads with its number and plain label ("#14 · build-server: watch its health ·
+    // ends in 12d"); the exact tokens sit under it. What has ended (expired, or a draft that
+    // lapsed unanswered) leaves the main list for a collapsed "Ended" section.
+    function grantCard(g, suspended) {
+        const draft = isDraft(g);
+        const lapsed = grantLapsed(g);
+        const ops = Array.isArray(g.ops) ? g.ops : [];
+        const widening = ops.length > 0;  // deny-only grants tighten — approving is free
+        const isSusp = !draft && !lapsed && g.server !== '*' && suspended.indexOf(g.server) !== -1;
+        const expired = grantExpired(g);
+        const cardCls = draft ? 'nac-draft-row' : ((isSusp || expired || lapsed) ? 'down' : 'live');
+        const statePill = draft ? '<span class="cseries-pill warn">draft — awaiting you</span>'
+            : (lapsed ? '<span class="cseries-pill">lapsed</span>'
+               : (expired ? '<span class="cseries-pill">expired</span>'
+                  : (isSusp ? '<span class="cseries-pill suspend">suspended</span>' : '<span class="cseries-pill">approved</span>')));
+        const replaces = draft && Array.isArray(g.replaces) && g.replaces.length
+            ? ` · approving it replaces ${g.replaces.map(n => '#' + n).join(', ')}` : '';
+        const sub = lapsed
+            ? 'a draft nobody answered in its day — it can no longer be approved · removing it is free'
+            : expired
+                ? esc(fmtExpiry(g.expires_at, true)) + ' — no longer applies · removing it is free'
+                : draft
+                    ? (widening ? 'a draft · grant is a widen — needs your code'
+                                : 'a draft · deny only — tightens, no code needed') + esc(replaces)
+                    : (isSusp
+                        ? `suspended — denies even with this grant · resume restores it (asks for your code)`
+                        : `signed · ${fmtExpiry(g.expires_at, grantExpired(g))}${g.stepup_at ? ' · approved with step-up' : ''}`);
+        // Granting an allow list is a widen (step-up); a deny-only grant tightens (free). Revoking is
+        // free unless the grant carries a deny list (revokeGrant asks for the code). For an approved grant
+        // on a concrete server, also offer suspend (tighten → free) / resume (widen → step-up).
+        let actions;
+        if (draft) {
+            actions = `<button class="cseries-btn" data-nac-decline="grant:${attr(g.id)}">Decline</button>
+               <button class="cseries-btn primary" data-nac-approve="grant:${attr(g.id)}" data-widen="${widening ? '1' : '0'}">Approve</button>`;
+        } else if (lapsed) {
+            actions = `<button class="cseries-btn" data-nac-decline="grant:${attr(g.id)}">Remove</button>`;
+        } else {
+            const suspBtn = (g.server !== '*' && !expired)
+                ? (isSusp
+                    ? `<button class="cseries-btn primary" data-nac-resume="${attr(g.server)}">Resume</button>`
+                    : `<button class="cseries-btn" data-nac-suspend="${attr(g.server)}">Suspend</button>`)
+                : '';
+            actions = `${suspBtn}<button class="cseries-btn danger" data-nac-revoke="grant:${attr(g.id)}" data-widen="${grantRevokeWidens(g) ? '1' : '0'}">${expired ? 'Remove' : 'Revoke'}</button>`;
+        }
+        return `
+            <div class="net-card ${cardCls} nac-grant-row" data-grant-number="${attr(g.number != null ? g.number : g.id)}">
+                <div class="net-card-main">
+                    <div class="net-card-title">
+                        <span class="nac-grant-num">${esc(grantNumber(g))}</span>
+                        <span class="nac-grant-label">${esc(grantLabel(g))}</span>
+                        <span class="cseries-pill ${widening ? 'info' : 'deny'}">${widening ? 'grant' : 'deny only'}</span>
+                        ${statePill}
+                    </div>
+                    <div class="net-card-name nac-grant-rule">${grantRule(g, true)}</div>
+                    ${grantWords(g)}
+                    <div class="net-card-sub">${sub}</div>
+                </div>
+                <div class="net-card-actions">${actions}</div>
+            </div>`;
+    }
     function renderNacGrants(gr) {
         const list = $('nac-grants-list');
         const count = $('nac-mgmt-count');
         if (!list) return;
         if (gr && gr._err) { list.innerHTML = errBox(gr._err); if (count) count.textContent = '0'; return; }
-        const grants = (state.nac.grants || []).slice().sort(laneDraftFirst);
+        const all = (state.nac.grants || []).slice().sort(laneDraftFirst);
+        const grants = all.filter(g => !grantEnded(g));
+        const ended = all.filter(grantEnded);
         const drafts = grants.filter(isDraft).length;
         if (count) { count.textContent = drafts ? (drafts + ' pending') : String(grants.length); count.classList.toggle('pending', drafts > 0); }
-        if (!grants.length) {
+        if (!all.length) {
             list.innerHTML = empty('No management grants', 'Default-deny — no management operation your Host sends to your servers runs without a grant. Give it a job on a machine above, or approve one your Host proposes here.');
             return;
         }
         const suspended = state.nac.suspended || [];
-        list.innerHTML = grants.map(g => {
-            const draft = isDraft(g);
-            const ops = Array.isArray(g.ops) ? g.ops : [];
-            const widening = ops.length > 0;  // deny-only grants tighten — approving is free
-            const isSusp = !draft && g.server !== '*' && suspended.indexOf(g.server) !== -1;
-            const expired = grantExpired(g);
-            const cardCls = draft ? 'nac-draft-row' : ((isSusp || expired) ? 'down' : 'live');
-            const statePill = draft ? '<span class="cseries-pill warn">draft — awaiting you</span>'
-                : (expired ? '<span class="cseries-pill">expired</span>'
-                   : (isSusp ? '<span class="cseries-pill suspend">suspended</span>' : '<span class="cseries-pill">approved</span>'));
-            const sub = draft
-                ? (widening ? 'a draft · grant is a widen — needs your code'
-                            : 'a draft · deny only — tightens, no code needed')
-                : (isSusp
-                    ? `suspended — denies even with this grant · resume restores it (asks for your code)`
-                    : `signed · ${fmtExpiry(g.expires_at, grantExpired(g))}${g.stepup_at ? ' · approved with step-up' : ''}`);
-            // Granting an allow list is a widen (step-up); a deny-only grant tightens (free). Revoking is
-            // free unless the grant carries a deny list (revokeGrant asks for the code). For an approved grant
-            // on a concrete server, also offer suspend (tighten → free) / resume (widen → step-up).
-            let actions;
-            if (draft) {
-                actions = `<button class="cseries-btn" data-nac-decline="grant:${attr(g.id)}">Decline</button>
-                   <button class="cseries-btn primary" data-nac-approve="grant:${attr(g.id)}" data-widen="${widening ? '1' : '0'}">Approve</button>`;
-            } else {
-                const suspBtn = (g.server !== '*')
-                    ? (isSusp
-                        ? `<button class="cseries-btn primary" data-nac-resume="${attr(g.server)}">Resume</button>`
-                        : `<button class="cseries-btn" data-nac-suspend="${attr(g.server)}">Suspend</button>`)
-                    : '';
-                actions = `${suspBtn}<button class="cseries-btn danger" data-nac-revoke="grant:${attr(g.id)}" data-widen="${grantRevokeWidens(g) ? '1' : '0'}">Revoke</button>`;
-            }
-            return `
-                <div class="net-card ${cardCls} nac-grant-row">
-                    <div class="net-card-main">
-                        <div class="net-card-title">
-                            <span class="net-card-name">${grantRule(g, true)}</span>
-                            <span class="cseries-pill ${widening ? 'info' : 'deny'}">${widening ? 'grant' : 'deny only'}</span>
-                            ${statePill}
-                        </div>
-                        ${grantWords(g)}
-                        <div class="net-card-sub">${expired ? esc(fmtExpiry(g.expires_at, true)) + ' — no longer applies · removing it is free' : sub}</div>
-                    </div>
-                    <div class="net-card-actions">${actions}</div>
-                </div>`;
-        }).join('');
+        const main = grants.length ? grants.map(g => grantCard(g, suspended)).join('')
+            : empty('No permission in force', 'Every management grant here has ended. Give your Host a job on a machine above, or approve one it proposes.');
+        const endedBox = ended.length
+            ? `<details class="nac-grants-ended"><summary>Ended · ${ended.length}</summary>
+                   <p class="view-sub">Expired permissions and drafts nobody answered. None of them applies; removing one is free.</p>
+                   ${ended.map(g => grantCard(g, suspended)).join('')}
+               </details>`
+            : '';
+        list.innerHTML = main + endedBox;
     }
 
     // ── MANAGEMENT AUDIT — read-only command accounting (most recent first). ──
@@ -5012,5 +5057,7 @@
         renderToolServers, openFamilyInspector,
         // scripts/test_network_grant_form.js pins the person's own grant draft.
         renderGrantForm, draftGrant,
+        // scripts/test_network_grant_cards.js pins the numbered, labelled cards and the Ended section.
+        renderNacGrants, grantLabel, grantEnded,
     };
 })();

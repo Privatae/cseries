@@ -255,6 +255,61 @@ PURPOSES: dict[str, dict] = {
     },
 }
 
+# Each job in a few plain words, for the line that leads a permission's card in the
+# Network app and the Host's own list ("build-server: watch its health, manage AI
+# models"). PURPOSES' "job" is the full sentence; this is its name.
+SHORT_JOBS: dict[str, str] = {
+    "observe": "watch its health",
+    "map": "read what is installed",
+    "ops": "change it through approved ops",
+    "models": "manage AI models",
+    "builds": "run builds in a named image",
+    "service": "run a server for you",
+    "context": "keep its context store",
+    "extract": "read documents",
+    "backups": "take your backups",
+    "contain": "stop programs it detects",
+    "ship": "run ship steps",
+}
+_LABEL_TOKENS_MAX = 3
+
+
+def _token_words(tokens: list) -> str:
+    shown = ", ".join(tokens[:_LABEL_TOKENS_MAX])
+    more = len(tokens) - _LABEL_TOKENS_MAX
+    return shown + (f" and {more} more" if more > 0 else "")
+
+
+def allows_words(ops, deny=None) -> str:
+    """What a management grant lets the Host do, in plain words: each job whose ops it holds
+    in full by its short name, a job it holds only part of with the ops it holds ("watch its
+    health (only observe:disk)"), any other token as itself, then what it forbids. The words
+    lead the permission's card; the exact tokens stay on the card under them."""
+    ops = [str(t) for t in (ops or [])]
+    deny = [str(t) for t in (deny or [])]
+    held, parts, used = set(ops), [], set()
+    full = {n: set(p["ops"]) for n, p in PURPOSES.items() if set(p["ops"]) <= held}
+    for name, mine in full.items():
+        # a service grant holds harness:run too: it is named once, as the larger job
+        if any(other > mine for o, other in full.items() if o != name):
+            continue
+        parts.append(SHORT_JOBS.get(name, name))
+        used.update(mine)
+    for name, p in PURPOSES.items():
+        mine = [t for t in p["ops"] if t in held and t not in used]
+        if mine:
+            parts.append(f"{SHORT_JOBS.get(name, name)} (only {_token_words(mine)})")
+            used.update(mine)
+    rest = [t for t in ops if t not in used]
+    if rest:
+        parts.append(_token_words(rest))
+    words = ", ".join(parts)
+    if deny:
+        never = "anything" if nac_mgmt.DENY_ALL in deny else _token_words(deny)
+        words = f"{words}; never {never}" if words else f"never {never}"
+    return words or "nothing"
+
+
 NO_WAY = ("and this machine has no way to take their approval yet, so anything that asks "
           "is refused until they pin an approval device there or enrol a factor on it")
 # A pull's ask is filed at the machine's CONSOLE (stepup_request), which answers

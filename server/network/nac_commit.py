@@ -81,6 +81,50 @@ class CommitError(Exception):
 # (nac_ops.GRANT_TTL_DAYS_MAX): a grant is renewed, never approved open-ended.
 MGMT_GRANT_DAYS_MAX = 30
 
+# How long a management-grant DRAFT waits for the person. A draft is an ask, and an
+# ask in this lane waits a day: the same day the machine holds a management op's
+# approval card open for an answer (nac_ops.MGMT_CARD_TTL_S, the bastion's
+# deviceRequestTTL), and the day an outside agent's ask waits
+# (agent_access.store.ASK_TTL_S). After it, the draft has lapsed: it cannot be
+# approved (approve_mgmt_grant refuses it), it no longer counts as waiting, and the
+# Network app files it under Ended. The Host drafts again when the work comes back,
+# and that draft folds in whatever the machine already holds (propose_mgmt_grant).
+MGMT_DRAFT_TTL_S = 24 * 3600
+# `lapsed`: a draft older than MGMT_DRAFT_TTL_S, judged by the database's clock.
+_DRAFT_LAPSED_SQL = (f"(approved_at IS NULL AND created_at <= now() - interval "
+                     f"'{MGMT_DRAFT_TTL_S} seconds') AS lapsed")
+
+
+def _rget(row, key, default=None):
+    """row[key] for an asyncpg Record or a dict, `default` when the row has no such column."""
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return default
+
+
+def _jl(v) -> list:
+    if isinstance(v, str):
+        try:
+            v = _json.loads(v)
+        except Exception:
+            return []
+    return [str(t) for t in v] if isinstance(v, list) else []
+
+
+def grant_subsumes(new_ops, new_deny, old_ops, old_deny) -> bool:
+    """Whether a grant with (new_ops, new_deny) on a machine leaves nothing of an older grant on
+    the same machine to keep: every op the old one allowed is allowed or denied by the new one,
+    and every op it forbade the new one forbids too. Revoking an old grant this holds widens
+    nothing (its "do NOT" is carried) and takes away nothing the person did not just approve
+    again, so approving the new grant retires it: one permission per machine instead of a pile
+    of narrow ones."""
+    from server.network import nac_mgmt
+    new_ops, new_deny = set(new_ops or []), set(new_deny or [])
+    if nac_mgmt.DENY_ALL in new_deny:
+        return True   # the new grant forbids everything there: nothing of the old one still counts
+    return set(old_ops or []) <= (new_ops | new_deny) and set(old_deny or []) <= new_deny
+
 
 def approver_for(via: str, approved_by: Optional[str]) -> str:
     """Who committed an approval, as recorded in approved_by — and, by the same rule, who
@@ -278,12 +322,16 @@ async def approve_mgmt_grant(pool, eid: int, grant_id: int, *, stepup_code: Opti
                                f"renew it before it ends rather than approving a longer one")
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT id, server, ops, deny, intent, approved_at FROM nac_mgmt_grants "
-            "WHERE id=$1 AND revoked_at IS NULL", grant_id)
+            "SELECT id, server, ops, deny, intent, approved_at, " + _DRAFT_LAPSED_SQL +
+            " FROM nac_mgmt_grants WHERE id=$1 AND revoked_at IS NULL", grant_id)
         if not row:
             raise CommitError(404, "grant not found")
         if row["approved_at"] is not None:
             raise CommitError(409, "already approved")
+        if _rget(row, "lapsed"):
+            raise CommitError(410, f"this draft waited more than {MGMT_DRAFT_TTL_S // 3600} hours "
+                                   f"unanswered and has lapsed, so it cannot be approved; ask your "
+                                   f"Host to draft it again if the work still needs it")
         ops = row["ops"]
         if isinstance(ops, str):
             ops = _json.loads(ops)
@@ -303,21 +351,73 @@ async def approve_mgmt_grant(pool, eid: int, grant_id: int, *, stepup_code: Opti
                  "expires": expires.isoformat()}
         approver = approver_for(via, approved_by)
         key_id, sig = await nac_stepup.sign_policy_terms(pool, eid, terms)
-        # Only a still-unrevoked draft is approved (see approve_policy): a decline between the
-        # read and this write must not leave a revoked grant reported as approved — the gate
-        # would not enforce it (nac_mgmt loads unrevoked grants only).
-        done = await conn.execute(
-            "UPDATE nac_mgmt_grants SET approved_at=now(), approved_by=$2, "
-            "stepup_at = CASE WHEN $7 THEN now() ELSE NULL END, "
-            "signing_key_id=$3, signed_terms=$4::jsonb, signature=$5, expires_at=$6 "
-            "WHERE id=$1 AND approved_at IS NULL AND revoked_at IS NULL",
-            grant_id, approver, key_id, _json.dumps(terms), sig, expires, widen)
-        if not _rows_affected(done):
-            raise CommitError(409, "this grant was declined or approved while it was being "
-                                   "approved; nothing was changed")
+        # The approval and the grants it retires commit together, one machine at a time: two
+        # drafts for one machine approved at once would otherwise each see the other approved
+        # and held in full, each retire the other, and leave the machine with neither (and
+        # neither's "do NOT"). The lock is the machine's, held to the end of this transaction.
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))",
+                               "nac_mgmt_grants:" + str(row["server"]))
+            # Only a still-unrevoked draft is approved (see approve_policy): a decline between
+            # the read and this write must not leave a revoked grant reported as approved — the
+            # gate would not enforce it (nac_mgmt loads unrevoked grants only).
+            done = await conn.execute(
+                "UPDATE nac_mgmt_grants SET approved_at=now(), approved_by=$2, "
+                "stepup_at = CASE WHEN $7 THEN now() ELSE NULL END, "
+                "signing_key_id=$3, signed_terms=$4::jsonb, signature=$5, expires_at=$6 "
+                "WHERE id=$1 AND approved_at IS NULL AND revoked_at IS NULL",
+                grant_id, approver, key_id, _json.dumps(terms), sig, expires, widen)
+            if not _rows_affected(done):
+                raise CommitError(409, "this grant was declined or approved while it was being "
+                                       "approved; nothing was changed")
+            replaced = await _retire_subsumed_grants(conn, grant_id, row["server"], terms["ops"],
+                                                     terms["deny"], expires)
     return {"grant_id": grant_id, "approved": True, "server": row["server"], "ops": list(ops or []),
             "deny": list(deny or []), "intent": terms["intent"], "stepped_up": widen,
-            "expires": terms["expires"], "approved_by": approver}
+            "expires": terms["expires"], "approved_by": approver, "replaced": replaced}
+
+
+def _signed_expiry(st: dict) -> Optional[_dt.datetime]:
+    """The signed `expires` of a grant's terms as an aware datetime, None when unreadable."""
+    try:
+        at = _dt.datetime.fromisoformat(str(st.get("expires") or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
+async def _retire_subsumed_grants(conn, grant_id: int, server: str, ops: list, deny: list,
+                                  expires: _dt.datetime) -> list:
+    """Revoke the machine's other approved grants that the just-approved one holds in full
+    (grant_subsumes, judged on their SIGNED terms, which is what the gate enforces), so the
+    machine keeps one permission. A grant on every machine ('*') is never retired by a
+    grant on one. Nor is a grant that would outlast the new one (`expires`): retiring it
+    would end its "do NOT" early — a deny another grant's allow then outruns — and take
+    away days the person approved. Returns the retired ids."""
+    if not server or server == "*":
+        return []
+    try:
+        # A savepoint: a failed read leaves the approval's transaction usable.
+        async with conn.transaction():
+            rows = await conn.fetch(
+                "SELECT id, signed_terms FROM nac_mgmt_grants WHERE server=$1 AND id<>$2 "
+                "AND approved_at IS NOT NULL AND revoked_at IS NULL ORDER BY id", server, grant_id)
+    except Exception as e:  # noqa: BLE001 — the approval stands; the old rows just stay listed
+        import logging
+        logging.getLogger(__name__).warning(
+            "approve_mgmt_grant: could not read the machine's other grants: %s", e)
+        return []
+    out = []
+    for r in rows or []:
+        st = _signed_grant_terms(r) or {}
+        ends = _signed_expiry(st)
+        if ends is None or ends > expires:
+            continue
+        if grant_subsumes(ops, deny, _jl(st.get("ops")), _jl(st.get("deny"))):
+            await conn.execute("UPDATE nac_mgmt_grants SET revoked_at=now() "
+                               "WHERE id=$1 AND revoked_at IS NULL", r["id"])
+            out.append(r["id"])
+    return out
 
 
 # ── REVOKE (per kind) — removing a rule that admits is free; removing one that KEEPS OUT widens
@@ -1466,11 +1566,19 @@ async def mgmt_grants_list(pool, eid: int) -> dict:
     """The host's management grants (drafts + approved). Default is DENY (no grant ⇒ no rights)."""
     if not pool:
         return {"grants": [], "default": "deny", "stepup_enrolled": False}
-    from server.network import nac_stepup, nac_mgmt
+    from server.network import nac_stepup, nac_mgmt, grant_vocab
     rows = await pool.fetch(
         "SELECT id, server, ops, deny, intent, note, proposed_by, approved_at, approved_by, "
-        "stepup_at, expires_at, signed_terms, " + _GRANT_COL_EXPIRED_SQL +
-        " FROM nac_mgmt_grants WHERE revoked_at IS NULL ORDER BY id")
+        "stepup_at, expires_at, created_at, signed_terms, " + _GRANT_COL_EXPIRED_SQL + ", " +
+        _DRAFT_LAPSED_SQL + " FROM nac_mgmt_grants WHERE revoked_at IS NULL ORDER BY id")
+    # The approved grants still in force, per machine, on their signed terms: what a draft for
+    # that machine would retire when approved (approve_mgmt_grant -> grant_subsumes).
+    in_force: dict = {}
+    for r in rows:
+        if r["approved_at"] is not None and not grant_expired(r) and r["server"] != "*":
+            st = _signed_grant_terms(r) or {}
+            in_force.setdefault(r["server"], []).append(
+                (r["id"], _jl(st.get("ops")), _jl(st.get("deny"))))
 
     def _row(r):
         d = dict(r)
@@ -1478,7 +1586,22 @@ async def mgmt_grants_list(pool, eid: int) -> dict:
             if isinstance(d.get(k), str):
                 d[k] = _json.loads(d[k])
         d["deny"] = d.get("deny") or []
-        d["status"] = "approved" if r["approved_at"] else "draft"
+        # A lapsed draft waited past MGMT_DRAFT_TTL_S unanswered: approve refuses it, so it is
+        # not "waiting" any more (the app's and the Host's draft counts read `status`).
+        lapsed = bool(_rget(r, "lapsed"))
+        d["status"] = "approved" if r["approved_at"] else ("lapsed" if lapsed else "draft")
+        # The short number the person and the Host both name a permission by ("permission 14"),
+        # and the plain words that lead its card: the machine and what it allows.
+        d["number"] = r["id"]
+        machine = "every machine" if r["server"] == "*" else r["server"]
+        d["label"] = f"{machine}: {grant_vocab.allows_words(d.get('ops'), d['deny'])}"
+        if r["approved_at"] is None:
+            created = _rget(r, "created_at")
+            if created is not None and hasattr(created, "isoformat"):
+                d["lapses_at"] = (created + _dt.timedelta(seconds=MGMT_DRAFT_TTL_S)).isoformat()
+            d["replaces"] = [] if lapsed else [
+                gid for gid, o, dn in in_force.get(r["server"], [])
+                if grant_subsumes(d.get("ops"), d["deny"], o, dn)]
         # A pure-deny grant tightens, so approving it is free (no code).
         d["widening"] = bool(d.get("ops"))
         # `expired`: the gate has stopped applying it (grant_expired, the gate's own two checks),
@@ -1488,6 +1611,7 @@ async def mgmt_grants_list(pool, eid: int) -> dict:
         d["revoke_needs_code"] = grant_revoke_widens(r)
         d.pop("signed_terms", None)
         d.pop("col_expired", None)
+        d.pop("lapsed", None)
         return d
 
     return {

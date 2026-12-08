@@ -1,0 +1,2 @@
+# A desktop document that reloads itself kept a dead port: the shell ignored the new bridge's hello and every launch went nowhere until the next remount. The bridge now says goodbye through its port on a trusted pagehide, every hello carries a per-frame nonce the bridge hides from document scripts, and the shell binds exactly the next nonce-carrying hello after the goodbye (holding one that arrives first). Real desktop-surface.js and its injected bridge in node with a stand-in shell and frame; no Chromium.
+test_desktop_rehello.py

@@ -1513,7 +1513,7 @@ async def h_post_routes(P, W, pool):
                       (r.status_code, str(r.json())[:200]))
                 big = 2000 if tag == "index" else 500
                 limit_max = P.INDEX_LIMIT_MAX if tag == "index" else 50
-                for label, body in ((f"a limit of 0", {"q": "x", "limit": 0}),
+                for label, body in (("a limit of 0", {"q": "x", "limit": 0}),
                                     (f"a limit over {limit_max}", {"q": "x", "limit": limit_max + 1}),
                                     (f"words over {big} characters", {"q": "x" * (big + 1)}),
                                     ("a limit that is not a number", {"q": "x", "limit": "many"})):

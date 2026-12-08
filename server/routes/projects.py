@@ -26,6 +26,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 import re
+import time
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Depends
@@ -55,6 +56,10 @@ class CreateProject(BaseModel):
     # Copy `repo` into a new repository for this project instead — the answer
     # when it already has a live project, or the Host can only read it.
     fork: bool = False
+    # The browser's id for this start: the page is made once per id
+    # (create_project_once), so a retried create answers with the page the
+    # first one made instead of a second page and Code Repository.
+    request_id: Optional[str] = None
 
 
 class AdoptThread(BaseModel):
@@ -1182,9 +1187,125 @@ NEW_PROJECT_SQL = """
 """
 
 
+# ── One page per create request ──────────────────────────────
+# A create that timed out in the browser but finished here was made again on
+# the retry: a second page and a second Code Repository. A create that carries
+# a request id runs once per (entity, id): a repeat while it runs waits for
+# the same answer (the in-process map, the Index send's way:
+# workbench_index.index_send_once), and a repeat after it (in this process or
+# after a restart) is answered from the page the id is kept on
+# (projects.create_request_id, unique per entity, v257). A create that raised
+# made nothing to keep (a refused mount or fork deletes its row), so its id
+# may run again.
+
+CREATE_REPEAT_S = 600      # how long this process keeps an answer: far longer than any retry
+CREATE_IDS_MAX = 512       # at most this many; the oldest finished ones go first
+CREATE_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_CREATES: dict = {}        # (entity id, request id) -> (digest, task, started)
+
+
+def _forget_creates(now: float) -> None:
+    for key, (_d, task, at) in list(_CREATES.items()):
+        if task.done() and now - at > CREATE_REPEAT_S:
+            _CREATES.pop(key, None)
+    done = sorted((at, key) for key, (_d, task, at) in _CREATES.items() if task.done())
+    for _at, key in done[:max(0, len(_CREATES) - CREATE_IDS_MAX)]:
+        _CREATES.pop(key, None)
+
+
+def _request_id_reused() -> HTTPException:
+    return HTTPException(409, {"state": "request_id_reused",
+                               "reason": "That request id was already used for another start."})
+
+
+async def find_created_project(pool, entity_id: int, request_id: str,
+                               digest: Optional[str] = None) -> Optional[dict]:
+    """The answer a create with this id already gave, rebuilt from its page:
+    what create_project returns, minus the one-time facts (adoption counts,
+    the repo note), and `repeated: True`. None when no page holds the id.
+    A page made for other words under the id (its kept digest is not
+    `digest`) is refused with the 409 the in-process map gives, so a repeat
+    after a restart or another process answers as one in this process does."""
+    row = await pool.fetchrow(
+        "SELECT id, name, status, repo, create_request_digest FROM projects "
+        "WHERE entity_id = $1 AND create_request_id = $2", entity_id, request_id)
+    if row is None:
+        return None
+    kept = row["create_request_digest"]
+    if digest is not None and kept is not None and kept != digest:
+        raise _request_id_reused()
+    return {"id": row["id"], "name": row["name"], "status": row["status"],
+            "repo": row["repo"], "repo_note": None, "repeated": True}
+
+
+async def _claim_request_id(pool, entity_id: int, project_id: int, request_id: str,
+                            digest: Optional[str] = None) -> Optional[dict]:
+    """Keep the create's id on the page it just made, before its directory and
+    repository exist. Another process that made a page under the same id first
+    wins the unique index: this page is removed (it has nothing yet) and that
+    page's answer is returned. None when this page holds the id."""
+    try:
+        await pool.execute("UPDATE projects SET create_request_id = $1, create_request_digest = $4 "
+                           "WHERE id = $2 AND entity_id = $3",
+                           request_id, project_id, entity_id, digest)
+        return None
+    except Exception as e:
+        if not _is_unique_violation(e):
+            raise
+    await pool.execute("DELETE FROM projects WHERE id = $1 AND entity_id = $2", project_id, entity_id)
+    found = await find_created_project(pool, entity_id, request_id, digest)
+    if found is None:   # the other page went in the meantime: keep this one unclaimed
+        raise HTTPException(409, "That request id is being used by another start. Try again.")
+    return found
+
+
 @router.post("", dependencies=[Depends(requires_permission("write:projects"))])
 async def create_project(body: CreateProject):
+    """Make a page, once per `request_id` when one is sent."""
     pool = _pool()
+    rid = body.request_id
+    if rid is None:
+        return await _create_project(pool, body)
+    rid = str(rid)
+    if not CREATE_REQUEST_ID_RE.fullmatch(rid):
+        raise HTTPException(400, "request_id must be 1 to 64 letters, digits, '-' or '_'")
+    eid = _eid()
+    key = (int(eid), rid)
+    # One id is one start: the same id with other words is refused, not
+    # answered with a page the person did not ask for.
+    digest = hashlib.sha256(json.dumps(
+        [rid, body.name, body.description, body.repo, bool(body.fork), body.adopt_thread],
+        sort_keys=True, default=str).encode("utf-8", "surrogatepass")).hexdigest()
+    _forget_creates(time.monotonic())
+    entry = _CREATES.get(key)
+    found = None
+    if entry is None:
+        found = await find_created_project(pool, int(eid), rid, digest)
+        entry = _CREATES.get(key)
+    if entry is not None and entry[0] != digest:
+        raise _request_id_reused()
+    if entry is None:
+        if found is not None:
+            logger.info("create_project: page %s was made by an earlier request with this id; "
+                        "answered again", found["id"])
+            return found
+        task = asyncio.get_running_loop().create_task(
+            _create_project(pool, body, request_id=rid, request_digest=digest),
+            name=f"project-create-{rid}")
+        entry = (digest, task, time.monotonic())
+        _CREATES[key] = entry
+
+        def _settled(t, key=key, entry=entry):
+            if t.cancelled() or t.exception() is not None:
+                if _CREATES.get(key) is entry:
+                    _CREATES.pop(key, None)
+        task.add_done_callback(_settled)
+    out = await asyncio.shield(entry[1])
+    return dict(out)
+
+
+async def _create_project(pool, body: CreateProject, *, request_id: Optional[str] = None,
+                          request_digest: Optional[str] = None) -> dict:
     # The Start dialog makes what the person typed the new project's
     # description, and suggests its title from it: both are cut of their
     # secret shapes before anything keeps them (server/secret_cut.py), since
@@ -1211,6 +1332,10 @@ async def create_project(body: CreateProject):
             raise HTTPException(409, f"{mount['repo']} already has a project. "
                                      f"Fork it into a new project instead.")
         raise
+    if request_id is not None:
+        earlier = await _claim_request_id(pool, _eid(), row["id"], request_id, request_digest)
+        if earlier is not None:
+            return earlier
     # Directory first, then repo: both are "the project now exists" facts, and
     # the directory is the one every later lane reads (see ensure_project_dir).
     try:

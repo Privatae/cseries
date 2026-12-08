@@ -1,0 +1,2 @@
+# One create request id names one start wherever the repeat lands: POST /api/projects refuses (409) a repeat of an id with other words after a restart too, from the digest the page keeps (projects.create_request_digest), and still answers the same words with the first page. Stub pool; no DB. Fails where only the in-process map knew the words.
+test_project_create_digest.py

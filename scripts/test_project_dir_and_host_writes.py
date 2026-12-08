@@ -81,8 +81,13 @@ with tempfile.TemporaryDirectory() as td:
 
 print("\n2. both project-creation doors create the directory")
 create_project = fn_src("server/routes/projects.py", "create_project")
-check("route: create_project calls ensure_project_dir",
-      "ensure_project_dir(" in create_project)
+# The route hands the work to _create_project (shared with the request-id
+# path), so the directory is made there; follow that one hop.
+create_impl = fn_src("server/routes/projects.py", "_create_project")
+check("route: create_project goes through _create_project",
+      "_create_project(" in create_project)
+check("route: _create_project calls ensure_project_dir",
+      "ensure_project_dir(" in create_impl)
 tools_src = tools_source()
 # By AST, as fn_src does: the text up to the list_projects section header was
 # this function only while both sat in tools.py.

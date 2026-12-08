@@ -27,8 +27,33 @@
  *     document (before any document script can run). The bridge creates a
  *     MessageChannel, keeps port1 in its closure, and hands port2 to the shell
  *     in a single window-level `desktop:hello`. The shell binds the FIRST hello
- *     per frame and never another; every other window-level message from the
- *     frame is dropped unread and counted.
+ *     per frame and holds that port until the bridge itself says goodbye;
+ *     every other window-level message from the frame is dropped unread and
+ *     counted.
+ *   - A document that reloads itself gets a NEW bridge (the srcdoc is parsed
+ *     again, bridge first) whose hello must bind, or the desktop goes inert:
+ *     the old port's far end died with the old document. Two things tell that
+ *     hello from one a document script forges:
+ *       1. The shell stamps a fresh random nonce into each frame's bridge
+ *          source. The bridge keeps it in its closure and removes its own
+ *          <script> element before any document script runs, so no document
+ *          code can read it (the srcdoc attribute is the shell's, out of the
+ *          frame's reach). Every hello must carry it.
+ *       2. The bridge says `desktop:goodbye` through its port on a TRUSTED
+ *          pagehide (a script-dispatched pagehide is not trusted). Only then
+ *          does the shell close the old port and bind the next nonce-carrying
+ *          hello from that frame — exactly one. A valid hello that arrives
+ *          before the goodbye (port and window messages are not ordered
+ *          against each other) is held in one slot until the goodbye lands.
+ *     What a forged hello would have got, had it been bound: the same port
+ *     the bridge speaks on, WITHOUT the bridge's trusted-gesture rule — so
+ *     app launches (installed ids only, rate-capped and spaced), the launcher
+ *     and menus, and bar actions with no click. The state it would receive
+ *     (app set, host name, presence) is already readable through
+ *     window.CSeriesDesktop. A document that navigates itself to a data:,
+ *     blob: or blank URL leaves its srcdoc and its bridge behind: its goodbye
+ *     closes the port, its new document has no nonce, its hello is dropped,
+ *     and the frame stays inert until the next remount — as before.
  *   - Document scripts can post to the window all day — nothing listens. They
  *     cannot reach port1: the bridge sends through MessagePort.prototype.
  *     postMessage and reads through MessageEvent.prototype's `data` getter,
@@ -50,7 +75,8 @@
  *                         · desktop:launcher · desktop:pointerdown {machine?} · desktop:escape
  *                         · bar owner only: desktop:activate · desktop:window · desktop:show-desktop
  *                           · desktop:help · desktop:machine (the shell's own machine panel)
- *   frame → shell (window, once): desktop:hello [port]
+ *                         · desktop:goodbye (the bridge, on a trusted pagehide)
+ *   frame → shell (window, once per document): desktop:hello {nonce} [port]
  *   shell → frame (port): desktop:state {mode, apps, all, host, presence, phone, reduced_motion}
  *
  * This is the complete, closed list. Outbound carries
@@ -80,6 +106,8 @@ const DesktopSurface = (() => {
     const WIN_ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
     const BAR_EDGES = ['top', 'bottom', 'left', 'right'];
     const BAR_MIN_PX = 28, BAR_MAX_PX = 120;   // desktop_contract.BAR_MIN_PX / BAR_MAX_PX
+    // Where instrument() writes the frame's nonce into the bridge source.
+    const NONCE_SLOT = '__CSERIES_DESKTOP_NONCE__';
 
     const state = {
         frame: null,        // the live iframe (its private port hangs off it as _skPort)
@@ -115,6 +143,7 @@ const DesktopSurface = (() => {
     // the wanted nodes in rather than re-parsing text, and replaces anything
     // that is no control (text, an element without one) as innerHTML did.
     const BRIDGE_SRC = `(function(){"use strict";
+try{var me=document.currentScript;if(me&&me.parentNode)me.parentNode.removeChild(me)}catch(_){}
 var P=window.parent,now=performance.now.bind(performance),ch=new MessageChannel(),port=ch.port1,AP=Reflect.apply,PM=MessagePort.prototype.postMessage,DG=Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data").get;
 var S={apps:[],all:[],host:"",presence:"",phone:false,reduced_motion:false,mode:"wallpaper",owns_bar:false,dock:[],windows:[],desktop_shown:false,machine:"",ready:false};
 var subs=[],last=-1e9,GESTURE_MS=1000,net=null,barNet=null,barWatch=null,barRead=false,barMissing=false;
@@ -161,6 +190,7 @@ g.style.cssText="position:fixed;left:16px;top:16px;z-index:2147483647;display:gr
 (document.body||document.documentElement).appendChild(g);render(g);
 try{console.warn("cseries desktop: the document drew no launchable app after the app list arrived — the shell added a grid so the machine stays usable")}catch(_){}},1500)}
 window.addEventListener("pointerdown",function(e){if(!e.isTrusted)return;last=now();send({type:"desktop:pointerdown",machine:!!near(e.target,"data-cseries-machine")})},true);
+window.addEventListener("pagehide",function(e){if(e.isTrusted)send({type:"desktop:goodbye"})},true);
 window.addEventListener("keydown",function(e){if(!e.isTrusted)return;last=now();if(e.key==="Escape")send({type:"desktop:escape"})},true);
 function attr(el,a){return String(el.getAttribute(a)||"").slice(0,80)}
 window.addEventListener("click",function(e){if(!e.isTrusted)return;last=now();var t=e.target,x;
@@ -183,7 +213,7 @@ on:function(cb){if(typeof cb!=="function")return function(){};subs.push(cb);if(S
 launch:function(id){if(!gesture())return false;send({type:"desktop:launch",app_id:String(id||"").slice(0,64)});return true},
 openLauncher:function(){if(!gesture())return false;send({type:"desktop:launcher"});return true},render:render};
 function ready(){renderAll();send({type:"desktop:ready"})}
-try{P.postMessage({type:"desktop:hello"},"*",[ch.port2])}catch(_){}
+try{P.postMessage({type:"desktop:hello",nonce:"__CSERIES_DESKTOP_NONCE__"},"*",[ch.port2])}catch(_){}
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",ready);else ready();
 })();`;
     // Baseline for the default grid — enough to be usable unstyled; every rule
@@ -202,8 +232,18 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         + '.sk-dock-item.is-running::after{content:"";position:absolute;left:50%;bottom:0;width:4px;height:4px;'
         + 'margin-left:-2px;border-radius:50%;background:currentColor}'
         + '.sk-window.is-minimized{opacity:.6}';
-    const BRIDGE_HEAD = '<style data-cseries-desktop>' + BRIDGE_CSS + '</style>'
-        + '<scr' + 'ipt data-cseries-desktop>' + BRIDGE_SRC + '</scr' + 'ipt>';
+    function bridgeHead(nonce) {
+        return '<style data-cseries-desktop>' + BRIDGE_CSS + '</style>'
+            + '<scr' + 'ipt data-cseries-desktop>' + BRIDGE_SRC.split(NONCE_SLOT).join(nonce)
+            + '</scr' + 'ipt>';
+    }
+
+    /** A fresh nonce per frame: 128 random bits, hex (see the module comment). */
+    function newNonce() {
+        const b = new Uint8Array(16);
+        crypto.getRandomValues(b);
+        return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    }
 
     function detectMode(html) {
         // Static markup only — a script adding the meta later changes nothing.
@@ -339,10 +379,10 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         return d ? d[0].length : 0;
     }
 
-    function instrument(html) {
+    function instrument(html, nonce) {
         html = String(html);
         const i = injectionIndex(html);
-        return html.slice(0, i) + BRIDGE_HEAD + html.slice(i);
+        return html.slice(0, i) + bridgeHead(nonce) + html.slice(i);
     }
 
     // ── Mount / swap / clear ─────────────────────────────────────────────
@@ -445,15 +485,22 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         state.mode = detectMode(html);
         state.bar = detectBar(html);
         applyTokens(extractTokens(html));
-        swapFrame(instrument(html));
+        const nonce = newNonce();
+        swapFrame(instrument(html, nonce), nonce);
         setClasses();
         startPoll();
     }
 
+    function closePort(p) {
+        try { if (p) { p.onmessage = null; p.close(); } } catch (_) {}
+    }
+
     function dropFrame(f) {
         if (!f) return;
-        try { if (f._skPort) { f._skPort.onmessage = null; f._skPort.close(); } } catch (_) {}
+        closePort(f._skPort);
+        closePort(f._skHeld);
         f._skPort = null;
+        f._skHeld = null;
         try { f.remove(); } catch (_) {}
     }
 
@@ -485,7 +532,7 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         return window.CSeriesSandbox.withSandboxCsp(html);
     }
 
-    function swapFrame(html) {
+    function swapFrame(html, nonce) {
         const desk = desktopEl();
         if (!desk) return;
         const f = document.createElement('iframe');
@@ -506,6 +553,10 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         // crossfade the outgoing frame must keep its own answer.
         f._skBar = state.mode === 'desktop' ? state.bar : null;
         f._skPort = null;
+        // The nonce THIS frame's bridge carries in every hello, and the one
+        // slot for a reloaded document's hello that beat its old goodbye.
+        f._skNonce = nonce;
+        f._skHeld = null;
         // The sandbox attribute is NOT the whole wall — it gives the frame an
         // opaque origin but leaves the network open (measured: fetch and
         // Image.src both reached an external server from a CSP-less srcdoc
@@ -921,24 +972,52 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
     }
 
     /**
-     * Window-level messages from the frame: exactly one is meaningful — the
-     * bridge's first `desktop:hello` carrying its port. Bound once per frame;
-     * a second hello (a document re-running the bridge source) is ignored.
-     * Everything else on the window channel is unread and counted.
+     * Window-level messages from the frame: exactly one kind is meaningful —
+     * the bridge's `desktop:hello` carrying its port and this frame's nonce.
+     * The first binds. While a port is bound, a valid hello (a reloaded
+     * document's new bridge whose hello overtook the old one's goodbye) waits
+     * in the frame's one held slot for that goodbye; anything without the
+     * nonce is ignored. Everything else on the window channel is unread and
+     * counted. See the module comment for why a forged hello must never bind.
      */
     function onWindowMessage(e) {
         const f = frameFor(e.source);
         if (!f) return;
         const d = e.data;
         if (d && typeof d === 'object' && d.type === 'desktop:hello'
-            && e.ports && e.ports[0] && !f._skPort) {
+            && e.ports && e.ports[0] && f._skNonce
+            && typeof d.nonce === 'string' && d.nonce === f._skNonce) {
             const port = e.ports[0];
-            f._skPort = port;
-            port.onmessage = (ev) => onBridgeMessage(f, ev.data);
-            if (state.pending === f) finishSwap(f);
+            if (!f._skPort) { bindPort(f, port); return; }
+            closePort(f._skHeld);
+            f._skHeld = port;
             return;
         }
         drop();
+    }
+
+    function bindPort(f, port) {
+        f._skPort = port;
+        port.onmessage = (ev) => onPortMessage(f, port, ev.data);
+        if (state.pending === f) finishSwap(f);
+    }
+
+    function onPortMessage(f, port, d) {
+        if (f._skPort !== port) return drop();
+        if (d && typeof d === 'object' && d.type === 'desktop:goodbye') return onGoodbye(f);
+        onBridgeMessage(f, d);
+    }
+
+    /** The bridge's document is going (reload, or a navigation away). Its
+     *  port is dead from here on; the next hello from this frame that carries
+     *  the nonce binds — the one already held, if it came first. Not rate
+     *  capped: a lost goodbye is a desktop that stays inert. */
+    function onGoodbye(f) {
+        closePort(f._skPort);
+        f._skPort = null;
+        const held = f._skHeld;
+        f._skHeld = null;
+        if (held) bindPort(f, held);
     }
 
     function onBridgeMessage(f, d) {

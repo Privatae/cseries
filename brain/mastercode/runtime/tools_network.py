@@ -1172,8 +1172,10 @@ async def _exec_get_network(args: dict) -> dict:
         offers = await _safe(_mo.list_offers(pool, state="open"), [])
 
         def _counts(items):
+            # by status: a lapsed draft (nac_commit.MGMT_DRAFT_TTL_S) is neither in force nor waiting
             approved = sum(1 for x in items if x.get("status") == "approved")
-            return {"approved": approved, "draft": len(items) - approved}
+            draft = sum(1 for x in items if x.get("status") == "draft")
+            return {"approved": approved, "draft": draft}
 
         agents_all = [_agent_summary(a) for a in observed]
         active_agents = [a for a in agents_all if a["active"]]
@@ -1359,7 +1361,9 @@ async def _exec_propose_mgmt_grant(args: dict) -> dict:
             pool, server=a.get("server"), ops=a.get("ops"), deny=a.get("deny"),
             want=a.get("want"), do_not_want=a.get("do_not_want"),
             note=a.get("note"), purposes=a.get("purposes"))
-        return {"status": "ok", "result": {**res, "next": _propose_next_hint(res)}}
+        # A folded draft or an ask the machine already holds says its own next step
+        # (nac_propose._fold): the permission's number, and what it replaces.
+        return {"status": "ok", "result": {**res, "next": res.get("next") or _propose_next_hint(res)}}
     except ValueError as e:
         return _refused(str(e))
     except Exception as e:

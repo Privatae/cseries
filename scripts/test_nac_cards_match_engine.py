@@ -648,8 +648,15 @@ if v:
     check("fmtExpiry: 'expires in 12d', 'expired 3d ago', 'no expiry'",
           v["exp"] == ["expires in 12d", "expired 3d ago", "no expiry"], v["exp"])
     h = v["html"]
-    live = h[h.find("live.box"):h.find("old.box")]
-    old = h[h.find("old.box"):h.find("plain.box")]
+    # Each card's text runs from its machine's first mention to the next card's,
+    # whatever order the list draws them in (ended grants sit in their own
+    # collapsed section after the ones in force).
+    _starts = sorted((h.find(n), n) for n in ("live.box", "old.box", "plain.box", "draft.box")
+                     if h.find(n) >= 0)
+    _card = {n: h[p:(_starts[i + 1][0] if i + 1 < len(_starts) else len(h))]
+             for i, (p, n) in enumerate(_starts)}
+    live = _card.get("live.box", "")
+    old = _card.get("old.box", "")
     check("a live grant says when it expires, not 'just now' (the line and the card's sub-line)",
           live.count("expires in 12d") == 2 and "just now" not in live, live)
     # The server's `expired` decides both lines of a card, so a grant the gate still loads

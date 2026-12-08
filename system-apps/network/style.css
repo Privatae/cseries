@@ -538,6 +538,11 @@
 /* rule / grant row — composed from .net-card vocabulary, mono rule text */
 .nac-acl-rule .net-card-name,
 .nac-grant-row .net-card-name { font-family: var(--font-mono); font-size: var(--text-base); }
+.nac-grant-num { font-family: var(--font-mono); font-weight: 600; color: var(--cseries-gold); }
+.nac-grant-label { font-weight: 600; }
+.nac-grant-row .nac-grant-rule { font-size: var(--text-sm); color: var(--cseries-ash); margin-top: 2px; }
+.nac-grants-ended { margin-top: 10px; }
+.nac-grants-ended summary { cursor: pointer; color: var(--cseries-ash); }
 .nac-draft-row {
     border-left-color: var(--cseries-gold) !important;
     border-style: dashed;

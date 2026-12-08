@@ -936,6 +936,17 @@ nothing is drafted. `cautions` in the result names ops a machine does not
 answer yet (update its bastion), an `ops` grant on a machine that cannot
 apply an op, and a machine that holds no way to take an approval.
 
+A machine keeps ONE permission. Asking for more on a machine that already
+holds a grant or a waiting draft drafts one permission holding all of it
+(`extends` names the grants approving it replaces, `folded_drafts` the drafts
+it takes the place of); an ask the machine already holds drafts nothing
+(`status: already_granted`, go ahead); an approved "do NOT" on the machine is
+refused, never folded away. So ask for the machine's whole job, not one op per
+question. Every permission has a number (`number` in nac_status, shown as
+`#14` in the Network app) and a plain `label`: name it by both. A draft nobody
+answers lapses after a day (`status: lapsed`) and cannot be approved; draft
+again when the work comes back.
+
 ## approve / revoke / quarantine / suspend — guidance
 
 - `approve_nac_draft` is the commit side of the three propose tools. A draft

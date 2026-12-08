@@ -294,7 +294,9 @@ test("the Index's search and the Start box's search send POST bodies: no typed t
     return api.slice(at, api.indexOf("\n}\n", at));
   };
   assert.match(fn("searchIndex"), /request<IndexAnswer>\("POST", "\/api\/projects\/index", \{ q: indexQueryText\(q\), limit \}\)/);
-  assert.match(fn("searchProjects"), /request<SearchResult>\("POST", "\/api\/projects\/search", \{ q, limit \}\)/);
+  // The Start box's words lose their secret shapes before they leave, as the
+  // Index's do: the body still reaches the server's embedding call.
+  assert.match(fn("searchProjects"), /request<SearchResult>\("POST", "\/api\/projects\/search", \{ q: indexQueryText\(q\), limit \}\)/);
   for (const name of ["searchIndex", "searchProjects"]) {
     assert.ok(!/encodeURIComponent|\?q=|getJSON/.test(fn(name)), fn(name));
   }

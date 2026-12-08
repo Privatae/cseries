@@ -1,0 +1,2 @@
+# Machine permissions do not pile up: each management grant carries its number and a plain label (machine, what it allows); a new ask for a machine folds what it already holds and its waiting drafts into ONE draft, and approving it retires the grants it holds in full; an ask already held drafts nothing; an approved do-NOT is never folded away; an unanswered draft lapses after a day and cannot be approved. Stub pools; no pod, no DB. Fails on main, where every ask is a new narrow draft and a draft never lapses.
+test_mgmt_grant_pileup.py

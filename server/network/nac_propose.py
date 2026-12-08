@@ -523,12 +523,42 @@ async def propose_mgmt_grant(pool, *, server, ops=None, deny=None, want=None, do
     want, do_not_want = _words(want), _words(do_not_want)
     intent = {"want": want, "do_not_want": do_not_want} if (want or do_not_want) else None
     note = (note or "").strip() or None
-    gid = await pool.fetchval(
-        "INSERT INTO nac_mgmt_grants (server, ops, deny, intent, note, proposed_by) "
-        "VALUES ($1,$2::jsonb,$3::jsonb,$4::jsonb,$5,'host') RETURNING id",
-        server, json.dumps(ops), json.dumps(deny),
-        json.dumps(intent) if intent is not None else None, note)
-    return {"grant_id": gid, "server": server, "ops": ops, "deny": deny, "intent": intent,
+    held = await _machine_permissions(pool, server)
+    fold = _fold(held, ops, deny, server) if held else None
+    if fold and fold["already"]:
+        nums = ", ".join(f"#{i}" for i in fold["covered_by"])
+        return {"status": "already_granted", "grant_id": fold["covered_by"][0],
+                "covered_by": fold["covered_by"], "server": server, "ops": ops, "deny": deny,
+                "requires_stepup": False, "cautions": cautions,
+                "next": (f"Nothing was drafted: {server} already holds this in permission {nums}, "
+                         f"in force now. Go ahead with the work; nothing waits on the person.")}
+    folded: list = []
+    if fold:
+        ops, deny, folded = fold["ops"], fold["deny"], fold["drafts"]
+        if intent is None:
+            intent = fold["intent"]
+        note = note or fold["note"]
+        gid = await _insert_folded(pool, server, ops, deny, intent, note, folded)
+    else:
+        gid = await pool.fetchval(
+            "INSERT INTO nac_mgmt_grants (server, ops, deny, intent, note, proposed_by) "
+            "VALUES ($1,$2::jsonb,$3::jsonb,$4::jsonb,$5,'host') RETURNING id",
+            server, json.dumps(ops), json.dumps(deny),
+            json.dumps(intent) if intent is not None else None, note)
+    extra = {}
+    if fold:
+        extra = {"extends": fold["replaces"], "folded_drafts": folded}
+        said = []
+        if fold["replaces"]:
+            said.append("approving it replaces permission " +
+                        ", ".join(f"#{i}" for i in fold["replaces"]))
+        if folded:
+            said.append("it takes the place of the waiting draft " +
+                        ", ".join(f"#{i}" for i in folded))
+        extra["next"] = (f"Drafted permission #{gid}: one permission for {server} that holds what it "
+                         f"already had plus this; " + "; ".join(said) + ". It waits for the person "
+                         "in the Network app (a widen asks for their code); tell them its number.")
+    return {"grant_id": gid, "server": server, "ops": ops, "deny": deny, "intent": intent, **extra,
             "purposes": {p: {"job": grant_vocab.PURPOSES[p]["job"],
                              "asks_the_user": grant_vocab.asks(p, write_gate, can_approve,
                                                                console_factor),
@@ -537,7 +567,113 @@ async def propose_mgmt_grant(pool, *, server, ops=None, deny=None, want=None, do
                          for p in purposes},
             "lasts": (f"{nac_commit.MGMT_GRANT_DAYS_MAX} days from approval in the Network app "
                       f"(never longer); draft a renewal before it ends"),
+            "lapses": (f"an unanswered draft lapses after {nac_commit.MGMT_DRAFT_TTL_S // 3600} "
+                       f"hours and can no longer be approved"),
             "cautions": cautions, "requires_stepup": bool(ops), "status": "draft"}
+
+
+async def _machine_permissions(pool, server: str) -> list:
+    """The machine's unrevoked management grants that still count: approved ones in force (on
+    their SIGNED terms, which the gate enforces) and drafts that have not lapsed. Empty for
+    '*', and when they cannot be read (the draft then goes in on its own, as before)."""
+    from server.network import nac_commit
+    if not server or server == "*":
+        return []
+    try:
+        rows = await pool.fetch(
+            "SELECT id, ops, deny, intent, note, approved_at, signed_terms, "
+            + nac_commit._GRANT_COL_EXPIRED_SQL + ", " + nac_commit._DRAFT_LAPSED_SQL +
+            " FROM nac_mgmt_grants WHERE server=$1 AND revoked_at IS NULL ORDER BY id", server)
+    except Exception as e:  # noqa: BLE001 — drafting alone is the old, safe behaviour
+        log.warning("propose_mgmt_grant: could not read %s's permissions, drafting alone: %s",
+                    server, e)
+        return []
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict) and not hasattr(r, "keys"):
+            continue
+        if r["approved_at"] is not None:
+            if nac_commit.grant_expired(r):
+                continue
+            st = nac_commit._signed_grant_terms(r) or {}
+            out.append({"id": r["id"], "approved": True, "ops": nac_commit._jl(st.get("ops")),
+                        "deny": nac_commit._jl(st.get("deny")), "intent": None, "note": None})
+        elif not nac_commit._rget(r, "lapsed"):
+            intent = r["intent"]
+            if isinstance(intent, str):
+                intent = json.loads(intent)
+            out.append({"id": r["id"], "approved": False, "ops": nac_commit._jl(r["ops"]),
+                        "deny": nac_commit._jl(r["deny"]),
+                        "intent": intent if isinstance(intent, dict) else None,
+                        "note": r["note"]})
+    return out
+
+
+def _fold(held: list, ops: list, deny: list, server: str) -> dict | None:
+    """One permission per machine. The new ask folded into what the machine already holds:
+    every in-force grant and waiting draft for it, plus `ops` and `deny`. A "do NOT" the person
+    already gave on this machine holds: asking to allow what it forbids is refused (a ValueError
+    naming the permission), never folded away. A request the in-force grants already cover,
+    with no waiting draft, is `already` (nothing to draft). None when the folded set is not one
+    a grant can carry (the harness rules), so the ask is drafted alone as before."""
+    from server.network import grant_vocab, nac_commit, nac_mgmt
+    approved = [h for h in held if h["approved"]]
+    drafts = [h["id"] for h in held if not h["approved"]]
+    held_deny = {t for h in approved for t in h["deny"]}
+    blocked = [t for t in ops if t in held_deny or nac_mgmt.DENY_ALL in held_deny]
+    if blocked:
+        by = [f"#{h['id']}" for h in approved
+              if any(t in h["deny"] for t in blocked) or nac_mgmt.DENY_ALL in h["deny"]]
+        raise ValueError(f"{server} already forbids {', '.join(blocked)} (permission "
+                         f"{', '.join(by)}): that is the person's own \"do NOT\" and holds. "
+                         f"Nothing was drafted; if they want it allowed after all, they remove "
+                         f"that permission in the Network app first.")
+    base_ops, base_deny = [], []
+    for h in held:
+        for t in h["ops"]:
+            if t not in base_ops:
+                base_ops.append(t)
+        for t in h["deny"]:
+            # a waiting draft's "never" gives way to this newer ask; an approved one never does
+            if t not in base_deny and (h["approved"] or t not in ops):
+                base_deny.append(t)
+    m_deny = base_deny + [t for t in deny if t not in base_deny]
+    m_ops = [t for t in base_ops + [t for t in ops if t not in base_ops] if t not in m_deny]
+    # Plain ops compose across grants (nac_mgmt.mgmt_decision); a harness run's tokens do not
+    # (harness_image_allowed needs harness:run, the image and the mode in ONE grant), so an ask
+    # carrying them is held only when one in-force grant carries all of them.
+    harness = {t for t in ops if t == nac_mgmt.HARNESS_RUN_OP or t.startswith(("image:", "mode:"))}
+    runs = [h["id"] for h in approved if harness and harness <= set(h["ops"])]
+    if not drafts and (runs or not harness) and set(ops) <= set(base_ops) and set(deny) <= set(base_deny):
+        plain = set(ops) - harness
+        covering = [h["id"] for h in approved
+                    if h["id"] in runs[:1] or plain & set(h["ops"]) or set(deny) & set(h["deny"])]
+        return {"already": True, "covered_by": covering or [approved[0]["id"]]}
+    if nac_mgmt.DENY_ALL not in m_deny and grant_vocab.harness_problems(m_ops, server):
+        return None
+    latest = next((h for h in reversed(held) if not h["approved"]), None)
+    return {"already": False, "ops": m_ops, "deny": m_deny, "drafts": drafts,
+            "intent": latest["intent"] if latest else None,
+            "note": latest["note"] if latest else None,
+            "replaces": [h["id"] for h in approved
+                         if nac_commit.grant_subsumes(m_ops, m_deny, h["ops"], h["deny"])]}
+
+
+async def _insert_folded(pool, server, ops, deny, intent, note, drafts) -> int:
+    """The folded draft goes in and the waiting drafts it takes the place of are withdrawn,
+    in one transaction, so the person never sees both."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            gid = await conn.fetchval(
+                "INSERT INTO nac_mgmt_grants (server, ops, deny, intent, note, proposed_by) "
+                "VALUES ($1,$2::jsonb,$3::jsonb,$4::jsonb,$5,'host') RETURNING id",
+                server, json.dumps(ops), json.dumps(deny),
+                json.dumps(intent) if intent is not None else None, note)
+            for d in drafts:
+                await conn.execute(
+                    "UPDATE nac_mgmt_grants SET revoked_at=now() "
+                    "WHERE id=$1 AND approved_at IS NULL AND revoked_at IS NULL", d)
+    return gid
 
 
 # ── DCN move plans: the one write lane, archive-only ─────────

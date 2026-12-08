@@ -19,7 +19,8 @@ import {
 } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { ToolCard } from "@/components/chat/tool-card";
+import { ToolCard, ToolGroupCard } from "@/components/chat/tool-card";
+import { groupTools, keepsOwnCard } from "@/lib/tool-groups";
 import { RunTerminal } from "@/components/workbench/run-terminal";
 import { CompareTerminals } from "@/components/workbench/compare-terminals";
 import {
@@ -1594,7 +1595,13 @@ const Turn = memo(function Turn({
         )}
         {m.tools.length > 0 && (
           <div className="mb-1 flex flex-col gap-1">
-            {m.tools.map((t) => {
+            {/* One line per kind of call, counting up (lib/tool-groups.ts);
+                a build or a compare keeps its own card, its terminals under it. */}
+            {groupTools(m.tools).map((g) => {
+              if (g.tools.length !== 1 || !keepsOwnCard(g.tools[0])) {
+                return <ToolGroupCard group={g} key={g.key} />;
+              }
+              const t = g.tools[0];
               const buildTask = buildTaskIdFor(t);
               // A compare chip that errored has no session to show; one that
               // ran mounts n terminals (live result, persisted session id,
@@ -1604,7 +1611,7 @@ const Turn = memo(function Turn({
                   ? { sessionId: fanOutSessionIdFor(t), taskId: t.taskId }
                   : null;
               return (
-                <Fragment key={t.id}>
+                <Fragment key={g.key}>
                   <ToolCard tool={t} />
                   {buildTask != null && (
                     // The run surface: a build's

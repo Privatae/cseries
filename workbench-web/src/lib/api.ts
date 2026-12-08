@@ -27,6 +27,7 @@ import type {
 import type { EffortOptions } from "@/lib/effort";
 import type { IndexAnswer } from "@/lib/book-index";
 import { indexQueryText } from "@/lib/book-index";
+import { createProjectBody } from "@/lib/pending-start";
 
 // Shared client core — see app-web-kit/api.ts (ApiResult, the 401-retry
 // request loop, getJSON). Endpoint functions below stay app-local.
@@ -390,12 +391,12 @@ export interface SearchResult {
 }
 
 /** The Start box's search as the person types. The words go in the body, not
- * a URL (see searchIndex). */
+ * a URL, with their secret shapes taken out first (see searchIndex). */
 export function searchProjects(
   q: string,
   limit = 5,
 ): Promise<ApiResult<SearchResult>> {
-  return request<SearchResult>("POST", "/api/projects/search", { q, limit });
+  return request<SearchResult>("POST", "/api/projects/search", { q: indexQueryText(q), limit });
 }
 
 /** Move the old General (projectless Workbench) thread into an EXISTING
@@ -426,6 +427,9 @@ export function createProject(
   /** The Code Repository the project mounts (owner/name), or a fork of it.
    * Omitted, the Host makes a new one. */
   repository?: { repo: string; fork?: boolean },
+  /** This start's id: the server makes the page once per id, so a retried
+   * create answers with the page the first one made (`repeated`). */
+  requestId?: string,
 ): Promise<
   ApiResult<{
     id: number;
@@ -435,17 +439,13 @@ export function createProject(
     repo_note?: string | null;
     forked_from?: string;
     adopted?: AdoptedResult;
+    repeated?: boolean;
   }>
 > {
   return request(
     "POST",
     "/api/projects",
-    {
-      name,
-      description,
-      ...(adoptThread ? { adopt_thread: adoptThread } : {}),
-      ...(repository ? { repo: repository.repo, fork: repository.fork === true } : {}),
-    },
+    createProjectBody(name, description, adoptThread, repository, requestId),
     // Mounting or forking reads the repository's code into the project.
     repository ? 300000 : 30000,
   );

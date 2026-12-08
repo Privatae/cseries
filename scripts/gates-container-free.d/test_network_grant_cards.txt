@@ -1,0 +1,2 @@
+# The Network app's management permission cards lead with a number and a plain label (machine, what it allows, when it ends); a draft says when it lapses and what approving it replaces; expired permissions and lapsed drafts leave the main list for a collapsed Ended section. node over the REAL app.js. Fails on main, where the cards are unnumbered token lines and ended ones stay in the main list.
+test_network_grant_cards.py

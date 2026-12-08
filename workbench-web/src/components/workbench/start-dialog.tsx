@@ -20,7 +20,9 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Spinner } from "@/components/ui/spinner";
 import { adoptGeneralInto, createProject, fetchCodeRepositories, searchProjects } from "@/lib/api";
+import { newRequestId } from "@/lib/book-index";
 import { GROUP_LABEL, groupOfProject, suggestTitle } from "@/lib/project-groups";
+import { dialogRequestId } from "@/lib/pending-start";
 import type { CodeRepository, SearchHit } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -180,22 +182,30 @@ export function StartDialog({
     setMode("title");
   };
 
+  const createIdRef = useRef<{ key: string; id: string } | null>(null);
   const create = async () => {
     const name = title.trim();
     if (!name || busy || (needsFork && !fork)) return;
     setBusy(true);
     setErr("");
+    // One id per page: Create pressed again after a create that timed out is
+    // answered with the page the first one made (lib/pending-start.ts).
+    const rid = dialogRequestId(createIdRef.current, [name, typed, migrating, chosen?.full_name ?? null, needsFork],
+                                newRequestId);
+    createIdRef.current = rid;
     const r = await createProject(
       name,
       typed,
       migrating ? { kind: "app", ref: "workbench" } : undefined,
       chosen ? { repo: chosen.full_name, fork: needsFork } : undefined,
+      rid.id,
     );
     setBusy(false);
     if (!r.ok) {
       setErr(r.message);
       return;
     }
+    createIdRef.current = null;
     onOpenChange(false);
     onOpened({
       id: r.data.id,

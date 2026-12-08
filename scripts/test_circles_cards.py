@@ -120,6 +120,17 @@ SIZES = {x.strip() for x in os.environ.get("SIZES", "phone,desktop").split(",") 
 
 fails = 0
 
+# How long a wait for something the page will do may take: sized for a
+# loaded CI box, never an idle one. In a pool of browser gates run at once
+# the gate failed a different 5, 10 or 15 s wait each time (a reload's first
+# draw, the nudge line, a turn's first words) and passed alone on the same
+# tree. A wait ends the moment its condition holds, so this costs a passing
+# run nothing; it only bounds how long a real failure takes to say so. 30 s
+# is Playwright's own default for an action. A check whose claim is a time
+# ("at once", "keeps saying it") keeps its own window.
+WAIT_MS = 30_000
+WAIT_S = WAIT_MS / 1000
+
 
 def check(name, ok, detail=""):
     global fails
@@ -261,6 +272,7 @@ def reset():
         "marks": {},
         "seen_turns": {},
         "landed": {},
+        "landed_ms": 0.0,
         "totals": {DINNER: totals(), TODAY: totals(tokens_total=88_000, turns_counted=40, est_usd=0.7)},
         "last_open": DINNER,
         "tickets": {
@@ -601,6 +613,9 @@ class CirclesTurns(TurnHost):
 
     def landed(self, turn, t) -> None:
         STATE["landed"][turn.page] = t
+        # The box's one clock, as the page's Resource Timing reads it
+        # (performance.timeOrigin + startTime): see read_after_landing.
+        STATE["landed_ms"] = time.time() * 1000
         tot = STATE["totals"].get(turn.page)
         if tot is not None:
             tot["turns_counted"] += 1
@@ -621,6 +636,16 @@ class CirclesTurns(TurnHost):
         mine = [r for r in rows if r["metadata"].get("turn_token") == turn.token]
         STATE["turns"][turn.page] = [r for r in rows if r not in mine]
         STATE["turns"].setdefault(to, []).extend(mine)
+
+    def held(self, turn) -> bool:
+        # STATE["hold"]: set by a scenario that acts inside a running turn,
+        # until it has (book_mock_turns TurnHost.held). A set of pages holds
+        # only the turns on those pages: a scenario that needs one turn to
+        # end while another still runs lets the first go and keeps the other.
+        # reset() clears it, so a scenario that fails while holding leaves no
+        # turn held for the next one.
+        h = STATE.get("hold")
+        return turn.page in h if isinstance(h, (set, frozenset)) else bool(h)
 
     def requeue(self, turn, words):
         """turn_registry._requeue_undelivered: the Circles nudge route's words
@@ -1612,6 +1637,36 @@ def shot(page, name, size):
     page.screenshot(path=str(SHOTS / f"{name}-{size}.png"))
 
 
+def frames(page, n=10):
+    """Let the page draw `n` frames: a wait on the page's own clock, which a
+    loaded box slows down with the page, as a wall-clock sleep does not."""
+    page.evaluate("""(n) => new Promise((done) => {
+        const step = (k) => (k > 0 ? requestAnimationFrame(() => step(k - 1)) : done(true));
+        step(n);
+    })""", n)
+
+
+# This document's own record (Resource Timing) of its finished reads of the
+# conversation (GET /api/circles/feed) begun since `since` (epoch ms; the
+# page's clock and the mock server's are the box's one clock, so 5 ms covers
+# their rounding).
+_FEED_READS_SINCE = """([since, n]) => performance.getEntriesByType('resource').filter((e) =>
+    e.responseEnd > 0 && decodeURIComponent(e.name).includes('/api/circles/feed')
+    && performance.timeOrigin + e.startTime >= since - 5).length >= n"""
+
+
+def read_after_landing(page, n=1):
+    """The page has read its conversation `n` times since the last reply's
+    row landed, and drawn what it read: the reads after a turn that put the
+    saved rows in the streamed echoes' places (use-host-thread.ts: sendHere's
+    reload loop, a beside turn's onEnded and a reattached turn's end, at 0,
+    1.5-1.6 and 4 s on the page's own timers). Read off the page's own
+    record of its reads, never a fixed sleep: on a loaded box the turn ends
+    on the server well before the page has read what it saved."""
+    page.wait_for_function(_FEED_READS_SINCE, arg=[STATE["landed_ms"], n], timeout=WAIT_MS)
+    frames(page)
+
+
 def set_aside_asks(page, wait_ms=2_500):
     """Put the ask cards up on your Host's back aside with "Not now".
 
@@ -2301,16 +2356,20 @@ def scenario_nudge(page, base, size):
     open_cards(page, base)
     own_back(page, phone)
     STATE["settings"]["turn_secs"] = 8
+    # Held from the send until the checks made inside it are done (a nudge
+    # typed into it, a reload under it), then let go: the turn's own clock
+    # raced a page drawn late on a loaded box.
+    STATE["hold"] = True
     box(page).fill("Move it to 7:30, please.")
     page.locator(f"{BACK} [data-press]").click()
-    expect(page.locator(f"{BACK} [data-host-working]")).to_be_visible(timeout=5_000)
-    expect(page.locator(f"{BACK} [data-nudge-btn]")).to_be_visible()
+    expect(page.locator(f"{BACK} [data-host-working]")).to_be_visible(timeout=WAIT_MS)
+    expect(page.locator(f"{BACK} [data-nudge-btn]")).to_be_visible(timeout=WAIT_MS)
     box(page).fill("And tell Ana.")
     box(page).press("Enter")
     line = page.locator(f"{BACK} [data-nudge-line]")
-    # Waited for as long as a loaded runner needs: the line appears once the page
-    # has posted the words, and in a pool of browser gates that took over 3 s.
-    expect(line).to_have_count(1, timeout=15_000)
+    # The line appears once the page has posted the words, and in a pool of
+    # browser gates that took over 3 s.
+    expect(line).to_have_count(1, timeout=WAIT_MS)
     check(f"N ({size}): the nudge goes into the turn with its id",
           wait_for(lambda: STATE["nudges"][-1]["text"] == "And tell Ana." and bool(STATE["nudges"][-1]["client_id"])),
           repr(STATE["nudges"]))
@@ -2319,36 +2378,40 @@ def scenario_nudge(page, base, size):
     shot(page, "nudge-line", size)
     page.reload(wait_until="domcontentloaded")
     if phone:
-        expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+        expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
         hold(page, "you", phone)
     else:
-        expect(page.locator(CONV)).to_be_visible(timeout=10_000)
+        expect(page.locator(CONV)).to_be_visible(timeout=WAIT_MS)
     lines = page.locator(f"{BACK} [data-nudge-line]")
     check(f"N ({size}): after a reload mid-turn the line is still there, read",
-          wait_for(lambda: lines.count() == 1 and lines.first.get_attribute("data-nudge-read") == "", secs=10),
+          wait_for(lambda: lines.count() == 1 and lines.first.get_attribute("data-nudge-read") == "", secs=WAIT_S),
           f"{lines.count()} lines")
-    expect(page.locator(CONV)).to_contain_text(REPLY_TAIL, timeout=15_000)
-    check(f"N ({size}): ... and after the turn ends, once", wait_for(lambda: lines.count() == 1, secs=6),
+    STATE["hold"] = False
+    expect(page.locator(CONV)).to_contain_text(REPLY_TAIL, timeout=WAIT_MS)
+    check(f"N ({size}): ... and after the turn ends, once", wait_for(lambda: lines.count() == 1, secs=WAIT_S),
           f"{lines.count()} lines")
     # A 409: the turn ends without reading; the words go as the next message.
-    # Long enough that the nudge is typed while it runs, on a loaded box too.
+    # Held until the nudge has been typed into it and refused, on a loaded
+    # box too.
     STATE["settings"]["turn_secs"] = 6
     STATE["nudge_409"] = True
+    STATE["hold"] = True
     box(page).fill("One more thing.")
     page.locator(f"{BACK} [data-press]").click()
-    expect(page.locator(f"{BACK} [data-nudge-btn]")).to_be_visible(timeout=5_000)
+    expect(page.locator(f"{BACK} [data-nudge-btn]")).to_be_visible(timeout=WAIT_MS)
     # The turn's first words have arrived, so its session frame (sent before
     # them) has too: a nudge typed earlier has no session to go into yet and is
     # held for the next message, which is right but is not the 409 this tests.
     check(f"N ({size}): the new turn is streaming before the nudge is typed",
-          wait_for(lambda: streaming_reply(page, "One more thing."), secs=15))
+          wait_for(lambda: streaming_reply(page, "One more thing."), secs=WAIT_S))
     box(page).fill("Ask about parking.")
     box(page).press("Enter")
     check(f"N ({size}): the nudge is refused (409)", wait_for(lambda: STATE["nudges"][-1]["status"] == 409))
     STATE["nudge_409"] = False
+    STATE["hold"] = False
     check(f"N ({size}): ... and the words go as the next message when the turn ends",
-          wait_for(lambda: any(s.get("body") == "Ask about parking." for s in STATE["sent"]), secs=15))
-    expect(page.locator(f"{BACK} [data-nudge-line]:has-text('Ask about parking.')")).to_have_count(0, timeout=10_000)
+          wait_for(lambda: any(s.get("body") == "Ask about parking." for s in STATE["sent"]), secs=WAIT_S))
+    expect(page.locator(f"{BACK} [data-nudge-line]:has-text('Ask about parking.')")).to_have_count(0, timeout=WAIT_MS)
     # The server owns words it took (pending_words: a reply typed
     # while the Host worked vanished when the turn ended). A turn that ends
     # without reading them sends them on as the page's next turn; the page
@@ -2357,14 +2420,15 @@ def scenario_nudge(page, base, size):
     thread = page.locator(CONV)
     for reload_mid_turn, words in ((False, "Somewhere quiet."), (True, "And a high chair.")):
         tag = "after a reload" if reload_mid_turn else "no reload"
-        expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=20_000)
+        expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
         STATE["settings"]["read_nudges"] = False
         STATE["settings"]["turn_secs"] = 7
         requeued0 = len(STATE["requeued"])
+        STATE["hold"] = True
         box(page).fill(f"Find a table ({tag}).")
         page.locator(f"{BACK} [data-press]").click()
         check(f"N ({size}, {tag}): the turn is streaming before the words are typed",
-              wait_for(lambda: streaming_reply(page, f"Find a table ({tag})."), secs=15))
+              wait_for(lambda: streaming_reply(page, f"Find a table ({tag})."), secs=WAIT_S))
         box(page).fill(words)
         box(page).press("Enter")
         check(f"N ({size}, {tag}): the route takes the words (200, the server holds them)",
@@ -2375,12 +2439,12 @@ def scenario_nudge(page, base, size):
             reads0 = len(STATE["pending_reads"])
             page.reload(wait_until="domcontentloaded")
             if phone:
-                expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+                expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
                 hold(page, "you", phone)
             else:
-                expect(page.locator(CONV)).to_be_visible(timeout=10_000)
+                expect(page.locator(CONV)).to_be_visible(timeout=WAIT_MS)
             held_shown = wait_for(lambda: line.count() == 1 and line.first.get_attribute("data-nudge-read") is None,
-                                  secs=10)
+                                  secs=WAIT_S)
             check(f"N ({size}, {tag}): the words are on the page again after the reload, sent and not "
                   "read yet (from the server's hold)", held_shown,
                   f"{line.count()} lines; GET /api/circles/pending since the reload: "
@@ -2391,14 +2455,15 @@ def scenario_nudge(page, base, size):
                 # with no page key on the blank page). Evidence kept; the
                 # checks after this one do not depend on it.
                 shot(page, "nudge-held-words-missing-after-reload", size)
+        STATE["hold"] = False
         check(f"N ({size}, {tag}): the turn ends without reading them, and the server starts the page's "
               "next turn with them",
               wait_for(lambda: len(STATE["requeued"]) == requeued0 + 1
-                       and STATE["requeued"][-1]["text"] == words, secs=20), STATE["requeued"][-2:])
-        expect(thread.locator("[data-msg='you']", has_text=words)).to_have_count(1, timeout=15_000)
+                       and STATE["requeued"][-1]["text"] == words, secs=WAIT_S), STATE["requeued"][-2:])
+        expect(thread.locator("[data-msg='you']", has_text=words)).to_have_count(1, timeout=WAIT_MS)
         check(f"N ({size}, {tag}): the page follows that turn, and its nudge line gave way to the message",
-              wait_for(lambda: line.count() == 0, secs=10), f"{line.count()} lines")
-        expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=20_000)
+              wait_for(lambda: line.count() == 0, secs=WAIT_S), f"{line.count()} lines")
+        expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
         page.wait_for_timeout(1_500)
         check(f"N ({size}, {tag}): the page never sends the words again (one turn carries them)",
               not any(s.get("body") == words for s in STATE["sent"])
@@ -2408,16 +2473,20 @@ def scenario_nudge(page, base, size):
     # PII mode: nothing is written, the route says so (held: false), and the
     # page keeps its copy: when the turn never reads the words, the copy goes
     # as the next message, once.
-    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=20_000)
+    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
     STATE["pii"] = True
     STATE["settings"]["read_nudges"] = False
     STATE["settings"]["turn_secs"] = 6
     requeued0 = len(STATE["requeued"])
     words = "Avoid the tolls."
+    # Held until the route has taken the words: a turn that ended on its
+    # own clock before the page drew its first words sent them as a plain
+    # message, and the checks after it failed.
+    STATE["hold"] = True
     box(page).fill("Plan the drive.")
     page.locator(f"{BACK} [data-press]").click()
     check(f"N ({size}, PII mode): the turn is streaming before the words are typed",
-          wait_for(lambda: streaming_reply(page, "Plan the drive."), secs=15),
+          wait_for(lambda: streaming_reply(page, "Plan the drive."), secs=WAIT_S),
           f"turns {[(t.message[:20], t.done) for t in TURNS.values()][-2:]}; on screen "
           f"{[(m.get_attribute('data-msg'), m.inner_text()[:40]) for m in page.locator(f'{CONV} [data-msg]').all()[-5:]]}")
     box(page).fill(words)
@@ -2425,11 +2494,12 @@ def scenario_nudge(page, base, size):
     check(f"N ({size}, PII mode): the route takes the words but says it did not hold them (held: false)",
           wait_for(lambda: STATE["nudges"][-1]["text"] == words and STATE["nudges"][-1]["held"] is False),
           repr(STATE["nudges"][-1:]))
+    STATE["hold"] = False
     check(f"N ({size}, PII mode): the turn ended without reading them, so the page sends its copy as the "
           "next message",
-          wait_for(lambda: any(s.get("body") == words for s in STATE["sent"]), secs=20)
+          wait_for(lambda: any(s.get("body") == words for s in STATE["sent"]), secs=WAIT_S)
           and len(STATE["requeued"]) == requeued0, [s.get("body") for s in STATE["sent"][-3:]])
-    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=20_000)
+    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
     page.wait_for_timeout(1_000)
     check(f"N ({size}, PII mode): ...once", sum(1 for s in STATE["sent"] if s.get("body") == words) == 1,
           [s.get("body") for s in STATE["sent"][-3:]])
@@ -2538,21 +2608,25 @@ def scenario_kept_words(page, base, size):
     raw = lambda: page.evaluate("() => sessionStorage.getItem('circles.keptWords')")  # noqa: E731
 
     def start(first, words):
-        expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=20_000)
+        expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
+        # Held from the send until the checks made inside it are done (the
+        # words typed into it, a reload under it), then let go: the turn's
+        # own clock raced a page drawn late on a loaded box.
+        STATE["hold"] = True
         box(page).fill(first)
         page.locator(f"{BACK} [data-press]").click()
         check(f"K ({size}): the turn is streaming before the words are typed",
-              wait_for(lambda: streaming_reply(page, first), secs=15))
+              wait_for(lambda: streaming_reply(page, first), secs=WAIT_S))
         box(page).fill(words)
         box(page).press("Enter")
 
     def reload():
         page.reload(wait_until="domcontentloaded")
         if phone:
-            expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+            expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
             hold(page, "you", phone)
         else:
-            expect(page.locator(CONV)).to_be_visible(timeout=10_000)
+            expect(page.locator(CONV)).to_be_visible(timeout=WAIT_MS)
 
     # Outside PII mode the server holds the words: nothing is kept in the tab.
     STATE["settings"]["read_nudges"], STATE["settings"]["turn_secs"] = False, 6
@@ -2561,7 +2635,8 @@ def scenario_kept_words(page, base, size):
           wait_for(lambda: STATE["nudges"][-1]["text"] == "Near the window." and STATE["nudges"][-1]["held"] is True),
           repr(STATE["nudges"][-1:]))
     check(f"K ({size}): ...and sessionStorage is untouched", raw() is None, raw())
-    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=20_000)
+    STATE["hold"] = False
+    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
     page.wait_for_timeout(1_500)
     check(f"K ({size}): ...still untouched after the turn", raw() is None, raw())
 
@@ -2577,9 +2652,10 @@ def scenario_kept_words(page, base, size):
           wait_for(lambda: [w["text"] for w in kept()] == ["Avoid the tolls."]), kept())
     reload()
     line = page.locator(f"{BACK} [data-nudge-line]:has-text('Avoid the tolls.')")
-    shown = wait_for(lambda: line.count() == 1, secs=10)
+    shown = wait_for(lambda: line.count() == 1, secs=WAIT_S)
     check(f"K ({size}, PII): after the reload the words are on the page, not read yet", shown,
           f"{line.count()} lines; kept={kept()}")
+    STATE["hold"] = False
     if not shown:
         # PRODUCT BUG (one conversation), not a gate premise: the
         # reloaded back opens on the blank page with no page key, so the
@@ -2594,10 +2670,14 @@ def scenario_kept_words(page, base, size):
         STATE["settings"]["read_nudges"] = True
         return
     check(f"K ({size}, PII): the turn ended without reading them, so the reloaded page sends the copy as the "
-          "next message", wait_for(lambda: any(s.get("body") == "Avoid the tolls." for s in STATE["sent"]), secs=25),
+          "next message",
+          wait_for(lambda: any(s.get("body") == "Avoid the tolls." for s in STATE["sent"]), secs=WAIT_S),
           [s.get("body") for s in STATE["sent"][-3:]])
-    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=20_000)
-    page.wait_for_timeout(1_500)
+    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
+    page.wait_for_timeout(1_500)  # time for a second send, which must not come
+    # The tab lets its copy go once the send it went in is answered: waited
+    # on, not read at a fixed 1.5 s that a loaded box may not have reached.
+    wait_for(lambda: kept() == [])
     check(f"K ({size}, PII): ...exactly once, and the tab's copy is gone",
           sum(1 for s in STATE["sent"] if s.get("body") == "Avoid the tolls.") == 1 and kept() == [],
           ([s.get("body") for s in STATE["sent"][-3:]], kept()))
@@ -2619,8 +2699,9 @@ def scenario_kept_words(page, base, size):
     reload()
     STATE["settings"]["read_nudges"] = True
     check(f"K ({size}, PII, read): the turn reads them after the reload, and the tab's copy goes",
-          wait_for(lambda: kept() == [], secs=15), kept())
-    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=20_000)
+          wait_for(lambda: kept() == [], secs=WAIT_S), kept())
+    STATE["hold"] = False
+    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
     page.wait_for_timeout(2_000)
     check(f"K ({size}, PII, read): ...delivered once, by the turn: the page never sends them",
           not any(s.get("body") == "Take the coast road." for s in STATE["sent"]),
@@ -3232,22 +3313,31 @@ def scenario_thread_view_beside(page, base, size):
     open_cards(page, base)
     own_back(page, phone)
     STATE["pick"] = DINNER
-    STATE["settings"]["steps"] = _steps(3)
+    # Both turns wait in their silences (held) until the scenario lets each
+    # go: the first until the beside turn has started, the beside one until
+    # the person has written again, so a loaded box cannot end either early.
+    STATE["hold"] = True
+    STATE["settings"]["steps"] = _steps(3, held=True)
     box(page).fill("Is Corvo open on Thursday?")
     page.locator(f"{BACK} [data-press]").click()
     check(f"Z6 ({size}): the first turn runs on Thursday dinner",
-          wait_for(lambda: any(t.page == DINNER and not t.done for t in TURNS.values()), secs=6))
+          wait_for(lambda: any(t.page == DINNER and not t.done for t in TURNS.values()), secs=WAIT_S))
     # Words for another topic while it runs: their own turn, beside it, long.
     STATE["pick"] = BACKUPS
-    STATE["settings"]["steps"] = _steps(20)
+    STATE["settings"]["steps"] = _steps(20, held=True)
     box(page).fill("Did last night's backup finish?")
     box(page).press("Enter")
     check(f"Z6 ({size}): a turn starts beside it on Backups",
-          wait_for(lambda: any(t.page == BACKUPS and not t.done for t in TURNS.values()), secs=6))
+          wait_for(lambda: any(t.page == BACKUPS and not t.done for t in TURNS.values()), secs=WAIT_S))
+    landed0 = STATE["landed_ms"]
+    STATE["hold"] = {BACKUPS}
     check(f"Z6 ({size}): the first turn ends while the beside one still runs (the scene's premise)",
           wait_for(lambda: all(t.done for t in TURNS.values() if t.page == DINNER)
-                   and any(t.page == BACKUPS and not t.done for t in TURNS.values()), secs=15))
-    page.wait_for_timeout(800)
+                   and any(t.page == BACKUPS and not t.done for t in TURNS.values()), secs=WAIT_S))
+    # The first turn's reply row has landed (reply_write_s after its end),
+    # and the page has read it in: its own record of the read, not a sleep.
+    wait_for(lambda: STATE["landed_ms"] > landed0, secs=WAIT_S)
+    read_after_landing(page)
     # The person writes again; the Host puts it on Thursday dinner.
     STATE["pick"] = DINNER
     STATE["settings"]["steps"] = None
@@ -3255,14 +3345,17 @@ def scenario_thread_view_beside(page, base, size):
     box(page).fill(said)
     box(page).press("Enter")
     check(f"Z6 ({size}): the words start a turn on Thursday dinner",
-          wait_for(lambda: any(t.message == said and t.page == DINNER for t in TURNS.values()), secs=8),
+          wait_for(lambda: any(t.message == said and t.page == DINNER for t in TURNS.values()), secs=WAIT_S),
           repr([(t.message, t.page) for t in TURNS.values()][-3:]))
+    check(f"Z6 ({size}): ... while the beside turn still runs (the scene's premise)",
+          any(t.page == BACKUPS and not t.done for t in TURNS.values()))
     check(f"Z6 ({size}): the back goes to Thursday dinner with them",
-          wait_for(lambda: page.locator(CONV).get_attribute("data-view-topic") == DINNER, secs=6),
+          wait_for(lambda: page.locator(CONV).get_attribute("data-view-topic") == DINNER, secs=WAIT_S),
           repr(page.locator(CONV).get_attribute("data-view-topic")))
     check(f"Z6 ({size}): ... and the person's words are on screen",
-          wait_for(lambda: said in page.locator(CONV).inner_text(), secs=6),
+          wait_for(lambda: said in page.locator(CONV).inner_text(), secs=WAIT_S),
           repr([(x["topic"], x["text"][:40]) for x in _view(page)][-4:]))
+    STATE["hold"] = False
     _turns_over()
     STATE["settings"]["steps"] = None
 
@@ -3708,9 +3801,12 @@ def scenario_interests(page, base, size):
 ACTIVITY = "[data-activity]"
 # A turn that writes a word, runs a tool, goes quiet, then answers: what a
 # real turn's stream carries between the send and its last frame.
-def _steps(gap):
+def _steps(gap, held=False):
+    """A tool call, its result, a silence of `gap` seconds, words. `held`: the
+    silence lasts until the scenario lets the turn go too (STATE["hold"])."""
     return [("tool", "call-1", "web_search", {"query": "Corvo opening hours"}), ("wait", 1.5),
-            ("result", "call-1", {"status": "ok", "results": []}), ("wait", gap), ("text", "Corvo opens at 6. ")]
+            ("result", "call-1", {"status": "ok", "results": []}), ("wait", gap, *(("held",) if held else ())),
+            ("text", "Corvo opens at 6. ")]
 
 
 def _bar_state(page):
@@ -4114,18 +4210,23 @@ def scenario_activity_reload_quiet(page, base, size):
     phone = size == "phone"
     open_cards(page, base)
     own_back(page, phone)
-    STATE["settings"]["steps"] = [("text", "Looking at Corvo now. "), ("wait", 9),
+    # The silence after its first words is held until the line is read back
+    # after the reload, then let go: the turn's own 9 s raced a reload drawn
+    # late on a loaded box.
+    STATE["settings"]["steps"] = [("text", "Looking at Corvo now. "), ("wait", 9, "held"),
                                   ("text", "Corvo opens at 6. "), ("wait", 4)]
+    STATE["hold"] = True
     box(page).fill("Is Corvo open on Friday?")
     before = set(TURNS)
     page.locator(f"{BACK} [data-press]").click()
     bar = page.locator(f"{BACK} {ACTIVITY}")
-    expect(bar).to_be_visible(timeout=5_000)
-    check(f"A9 ({size}): the turn started", wait_for(lambda: _new_turn(DINNER, before) is not None, secs=5))
+    expect(bar).to_be_visible(timeout=WAIT_MS)
+    check(f"A9 ({size}): the turn started", wait_for(lambda: _new_turn(DINNER, before) is not None, secs=WAIT_S))
     turn = _new_turn(DINNER, before)
     if turn is None:
         return
-    page.wait_for_timeout(2000)  # into the silence after its words
+    # Into the silence after its words: the page has drawn them.
+    expect(page.locator(CONV)).to_contain_text("Looking at Corvo now.", timeout=WAIT_MS)
     # The line read against what the PAGE has received, at every change of
     # it. The server's buffer (turn.frames) holds the words that end the
     # silence before the page reads them, and a look at the line takes time,
@@ -4160,12 +4261,20 @@ def scenario_activity_reload_quiet(page, base, size):
     })(BACK_SEL, ACTIVITY_SEL);""".replace("BACK_SEL", json.dumps(BACK)).replace("ACTIVITY_SEL", json.dumps(ACTIVITY)))
     page.reload(wait_until="domcontentloaded")
     if phone:
-        expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+        expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
         hold(page, "you", phone)
     log = []
-    wait_for(lambda: bool(log.extend(page.evaluate("() => (window.__a9 || []).splice(0)")) or
-                          any(e["got"] and ("Writing" in e["text"] or "Thinking" in e["text"]) for e in log)),
-             secs=15)
+
+    def pulled(cond):
+        return lambda: bool(log.extend(page.evaluate("() => (window.__a9 || []).splice(0)")) or cond())
+    # The line is back after the reload, before the words that end the
+    # silence have reached the page (the page's own log says so); only then
+    # is the silence let go, and the wait is for the words' draw.
+    wait_for(pulled(lambda: any(not e["got"] and e["shown"] and "Ivy is working" in e["text"] for e in log)),
+             secs=WAIT_S)
+    STATE["hold"] = False
+    wait_for(pulled(lambda: any(e["got"] and ("Writing" in e["text"] or "Thinking" in e["text"]) for e in log)),
+             secs=WAIT_S)
     texts = [e["text"] for e in log if not e["got"] and e["shown"]]
     first = next((e for e in log if e["got"] and ("Writing" in e["text"] or "Thinking" in e["text"])), None)
     check(f"A9 ({size}): after the reload the working line is back", bool(texts) and "Ivy is working" in texts[-1],

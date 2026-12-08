@@ -22,7 +22,8 @@ read, a slow turn frame), the conversation key a turn reports
 (server/turn_registry.py compose_thread_key), the session id its session
 frame carries, how a row is stored, what landing does (a page's totals), and
 whether a turn is still the live one (a scenario may reset the mock under
-it).
+it), and whether the scenario holds the turn running until it has acted in
+it.
 """
 from __future__ import annotations
 
@@ -81,6 +82,15 @@ class TurnHost:
         """The Host's pick filed the exchange in thread `to` (a `move`
         step): the host moves the turn's rows so far there."""
         raise NotImplementedError
+
+    def held(self, turn: "MockTurn") -> bool:
+        """The scenario holds the turn where it is: a held wait step (a step
+        ("wait", secs, "held")) and the turn's last stretch go on past their
+        time while this is True. A scenario that must act inside a running
+        turn (type a nudge into it, reload under it) holds it until it has,
+        so a loaded box that draws the page late cannot see the turn end
+        first. False: the turn keeps its clock alone, as before."""
+        return False
 
     def requeue(self, turn: "MockTurn", words: list) -> "MockTurn | None":
         """The turn ends without reading `words` [(text, at, cid)]: a host
@@ -201,10 +211,14 @@ class MockTurn:
                     "to": {"kind": "thread", "ref": step[1]}, "to_title": step[2]}]) + "\n")
             elif kind == "wait":
                 until = loop.time() + step[1]
-                while loop.time() < until and not self.done:
-                    await asyncio.sleep(min(0.25, max(0.0, until - loop.time())))
+                holds = step[2:3] == ("held",)
+                while (loop.time() < until or (holds and self.host.held(self))) and not self.done:
+                    if not self.host.live(self):
+                        return
+                    left = until - loop.time()
+                    await asyncio.sleep(min(0.25, left) if left > 0 else 0.25)
         end = loop.time() + (0 if cfg.get("steps") else self.host.settings()["turn_secs"])
-        while loop.time() < end and not self.done:
+        while (loop.time() < end or (not cfg.get("steps") and self.host.held(self))) and not self.done:
             await asyncio.sleep(0.25)
             if not self.host.live(self):  # a scenario reset the mock under it
                 return

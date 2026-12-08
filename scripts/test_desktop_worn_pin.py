@@ -155,11 +155,11 @@ def ws(aid):
 
 
 def write(aid, tag, **kw):
-    return run(ART.write_files(POOL, 3, aid, [{"path": "index.html", "content": doc(tag)}], **kw))
+    return run(ART.write_files(POOL, 9003, aid, [{"path": "index.html", "content": doc(tag)}], **kw))
 
 
 def worn(aid=7):
-    return run(PIN.worn_html(POOL, 3, aid, "index.html"))
+    return run(PIN.worn_html(POOL, 9003, aid, "index.html"))
 
 
 # ── 1. wearing pins what was checked ────────────────────────────────────────
@@ -229,22 +229,22 @@ DR.DOOR_BUDGET_S = real_budget
 
 # ── 8. a writer that bypasses the artifact ops ──────────────────────────────
 (ws(7) / "index.html").write_text(doc("BROKEN direct"))
-run(PIN.reconcile(POOL, 3, 7, "index.html"))
+run(PIN.reconcile(POOL, 9003, 7, "index.html"))
 run(asyncio.sleep(0.2))
 check("reconcile checks a worn artifact changed outside the ops — a failure stays off screen",
       "GOOD v7" in worn())
 (ws(7) / "index.html").write_text(doc("GOOD direct v8") + " ")
-run(PIN.reconcile(POOL, 3, 7, "index.html"))
+run(PIN.reconcile(POOL, 9003, 7, "index.html"))
 run(asyncio.sleep(0.2))
 check("...and a pass reaches the screen", "GOOD direct v8" in worn())
 CALLS.clear()
-run(PIN.reconcile(POOL, 3, 7, "index.html"))
+run(PIN.reconcile(POOL, 9003, 7, "index.html"))
 check("...an unchanged workspace costs no render and no check", CALLS == [])
 
 # ── 9. a desktop worn before pins existed ──────────────────────────────────
 WORN["id"] = 9
 ws(9)
-run(ART.write_files(POOL, 3, 9, [{"path": "index.html", "content": doc("OLD GOOD")}]))
+run(ART.write_files(POOL, 9003, 9, [{"path": "index.html", "content": doc("OLD GOOD")}]))
 # (the write above was the first with this artifact worn; reset to legacy)
 import shutil  # noqa: E402
 shutil.rmtree(PIN._dir(9), ignore_errors=True)
@@ -263,7 +263,7 @@ class _Conn:
         return {"updated_at": _dt.datetime(2026, 9, 1, tzinfo=_dt.timezone.utc)}
 
 
-desk = run(A._desktop_pointer(_Conn(), 3, {"desktop_artifact_id": 7, "desktop_entry": "index.html"}))
+desk = run(A._desktop_pointer(_Conn(), 9003, {"desktop_artifact_id": 7, "desktop_entry": "index.html"}))
 check("the shell's remount stamp is the pin's, not the artifact's last write",
       desk["updated_at"] == PIN.pin_stamp(7, "index.html"), repr(desk))
 
@@ -342,10 +342,10 @@ PRJ.PROJECTS_ROOT = TMP
 import server.routes.applications as APPS  # noqa: E402  (where PROJECTS_ROOT lives)
 APPS.PROJECTS_ROOT = TMP
 check("browser proof OFF: a landed desktop is not loaded (no unattended wake)",
-      run(DR.landed_tree_verdict(POOL, 3, 50)) is None)
+      run(DR.landed_tree_verdict(POOL, 9003, 50)) is None)
 proof["on"] = True
 CALLS.clear()
-v = run(DR.landed_tree_verdict(POOL, 3, 50))
+v = run(DR.landed_tree_verdict(POOL, 9003, 50))
 check("browser proof ON: every landed desktop document is loaded, and only those",
       v and [x["name"] for x in v["results"]] == ["index.html", "variant-2.html"]
       and len(CALLS) == 2, repr(v))
@@ -365,7 +365,7 @@ acc_ok = PL.harness_check_verdict({"ran": True, "ok": True, "results": []}, True
 (proj / ".history").mkdir()
 (proj / ".history" / "old.html").write_text(doc("BROKEN old revision"))
 CALLS.clear()
-v2 = run(DR.landed_tree_verdict(POOL, 3, 50))
+v2 = run(DR.landed_tree_verdict(POOL, 9003, 50))
 check("...every landed .html that declares a desktop is checked, at ANY depth — and nothing "
       "from dependencies or dot directories",
       v2 and [x["name"] for x in v2["results"]] == ["index.html", "themes/dusk/index.html",
@@ -377,7 +377,7 @@ check("...every landed .html that declares a desktop is checked, at ANY depth �
 # skipped.
 real_scan = DR._MAX_SCANNED_FILES
 DR._MAX_SCANNED_FILES = 2
-v3 = run(DR.landed_tree_verdict(POOL, 3, 50))
+v3 = run(DR.landed_tree_verdict(POOL, 9003, 50))
 check("...and past the scan backstop the unread .html files are NAMED as not scanned",
       len(v3["results"]) <= 2
       and any("not scanned" in r for r in v3.get("not_checked") or []), repr(v3)[:300])
@@ -388,7 +388,7 @@ DR._MAX_SCANNED_FILES = real_scan
 real_landed = DR.landed_desktop_documents
 DR.landed_desktop_documents = lambda root: (["removed-mid-scan.html", "index.html"], [])
 CALLS.clear()
-v4 = run(DR.landed_tree_verdict(POOL, 3, 50))
+v4 = run(DR.landed_tree_verdict(POOL, 9003, 50))
 DR.landed_desktop_documents = real_landed
 check("...a document removed after the scan is named as not checked, and nothing else is "
       "checked in its place",
@@ -494,16 +494,16 @@ check("the landed build's row keeps the verdict (what the delivery is built from
 
 # ── 14. re-selecting "Host design" is a wear ───────────────────────────────
 (ws(7) / "index.html").write_text(doc("GOOD edited while another wallpaper showed"))
-out = run(PIN.wear_current(POOL, 3, 7, "index.html"))
+out = run(PIN.wear_current(POOL, 9003, 7, "index.html"))
 check("choosing Host design checks the CURRENT artifact and wears it on a pass",
       out.get("pinned") is True and "GOOD edited while" in worn(), repr(out))
 (ws(7) / "index.html").write_text(doc("BROKEN edited while away"))
-out = run(PIN.wear_current(POOL, 3, 7, "index.html"))
+out = run(PIN.wear_current(POOL, 9003, 7, "index.html"))
 check("...a failing current version keeps the last good one on screen, and says why",
       out.get("pinned") is False and "last version that rendered" in out.get("message", "")
       and "line 3" in out["message"] and "GOOD edited while" in worn(), repr(out)[:200])
 (ws(7) / "index.html").write_text(doc("PHONEOFF edited while away"))
-out = run(PIN.wear_current(POOL, 3, 7, "index.html"))
+out = run(PIN.wear_current(POOL, 9003, 7, "index.html"))
 check("choosing Host design for a design whose apps run off a phone: worn, and the person is "
       "told in their words (Settings shows desk.warning)",
       out.get("pinned") is True and "PHONEOFF" in worn()
@@ -514,7 +514,7 @@ d = r.get("desktop") or {}
 check("...a Host write to the worn desktop advances, and the Host reads the phone warning in "
       "desktop.warning", d.get("advanced") is True
       and "past the screen's side edges" in (d.get("warning") or ""), repr(d)[:300])
-out = run(PIN.wear_current(POOL, 3, 7, "index.html"))
+out = run(PIN.wear_current(POOL, 9003, 7, "index.html"))
 check("...choosing Host design again with those bytes still pinned (not re-checked) still tells "
       "the person, naming the button a phone actually shows",
       out.get("current") is True
@@ -522,14 +522,14 @@ check("...choosing Host design again with those bytes still pinned (not re-check
       and "logo button at the left end of the taskbar" in (out.get("warning") or "")
       and "Apps button" not in (out.get("warning") or ""), repr(out)[:300])
 (ws(7) / "index.html").write_text(doc("GOOD back again"))
-run(PIN.wear_current(POOL, 3, 7, "index.html"))
-out = run(PIN.wear_current(POOL, 3, 7, "index.html"))
+run(PIN.wear_current(POOL, 9003, 7, "index.html"))
+out = run(PIN.wear_current(POOL, 9003, 7, "index.html"))
 check("...and once a version with every app on the phone screen is pinned, it says nothing",
       out.get("current") is True and "warning" not in out, repr(out)[:300])
 ws(11)
 (ws(11) / "index.html").write_text(doc("BROKEN never good"))
 try:
-    run(PIN.wear_current(POOL, 3, 11, "index.html"))
+    run(PIN.wear_current(POOL, 9003, 11, "index.html"))
     refused = None
 except ART.ArtifactError as e:
     refused = e.status
@@ -629,13 +629,13 @@ ws(20)
 write(20, "GOOD r1", desktop_wait_s=5)
 PIN.write_pin(20, "index.html", ART.render_workspace(ws(20), "index.html"),
               {"checked": True, "ok": True}, origin="set")
-run(PIN.reconcile(POOL, 3, 20, "index.html"))          # the shell polls while GOOD is worn
+run(PIN.reconcile(POOL, 9003, 20, "index.html"))          # the shell polls while GOOD is worn
 r = write(20, "BROKEN r2", desktop_wait_s=5)
 check("RACE: the broken edit is refused while the browser answers",
       (r.get("desktop") or {}).get("advanced") is False and "GOOD r1" in worn(20))
 BROWSER["up"] = False                                    # the next wake is refused: plan full
 CALLS.clear()
-run(PIN.reconcile(POOL, 3, 20, "index.html"))           # the shell's next 3-second poll
+run(PIN.reconcile(POOL, 9003, 20, "index.html"))           # the shell's next 3-second poll
 run(asyncio.sleep(0.2))
 check("...then with no browser, the shell's next poll does NOT wear it (not checked never "
       "replaces a failure)", "GOOD r1" in worn(20) and "BROKEN" not in worn(20), worn(20)[-60:])
@@ -652,7 +652,7 @@ check("...asked directly with no browser, those bytes are still FAILED, and say 
       and "stays refused until a browser passes it" in DR.format_render(rc)
       and "Publish again once a browser can be started" not in DR.format_render(rc), repr(rc)[:200])
 try:
-    run(PIN.wear_unchecked(POOL, 3, 20, "index.html", broken, origin="restore"))
+    run(PIN.wear_unchecked(POOL, 9003, 20, "index.html", broken, origin="restore"))
     refused = None
 except ART.ArtifactError as e:
     refused = e.status
@@ -686,10 +686,10 @@ ws(23)
 write(23, "GOOD w1", desktop_wait_s=5)
 PIN.write_pin(23, "index.html", ART.render_workspace(ws(23), "index.html"),
               {"checked": True, "ok": True}, origin="set")
-run(PIN.reconcile(POOL, 3, 23, "index.html"))
+run(PIN.reconcile(POOL, 9003, 23, "index.html"))
 write(23, "BROKEN w2 (raw stub)", desktop_wait_s=5)
 BROWSER["up"] = False
-run(PIN.reconcile(POOL, 3, 23, "index.html"))
+run(PIN.reconcile(POOL, 9003, 23, "index.html"))
 run(asyncio.sleep(0.2))
 check("RACE with render_check replaced wholesale: BROKEN is still never worn — the pin "
       "recorded the failure it acted on", "GOOD w1" in worn(23) and "BROKEN" not in worn(23),
@@ -703,7 +703,7 @@ BROWSER["up"] = True
 real_recheck = PIN.RECHECK_S
 PIN.RECHECK_S = 0.0
 CALLS.clear()
-run(PIN.reconcile(POOL, 3, 20, "index.html"))
+run(PIN.reconcile(POOL, 9003, 20, "index.html"))
 run(asyncio.sleep(0.2))
 check("once a browser answers, the shell's poll re-asks about the unchecked version",
       len(CALLS) == 1 and "BROKEN r2 again" in CALLS[0])
@@ -802,7 +802,7 @@ real_recheck = PIN.RECHECK_S
 PIN.RECHECK_S = 0.0
 CALLS.clear()
 for _ in range(3):
-    run(PIN.reconcile(POOL, 3, 30, "index.html"))
+    run(PIN.reconcile(POOL, 9003, 30, "index.html"))
     run(asyncio.sleep(0.2))
 pin1, st1 = PIN.read_pin(30), PIN.status(30)
 check("three no-browser re-checks of the same worn digest really asked the browser",
@@ -812,7 +812,7 @@ check("...and left the remount stamp (pin 'at') unchanged",
 check("...and the notice (status 'at' and message) unchanged",
       st1 == st0, f"{st0} -> {st1}")
 BROWSER["up"] = True
-run(PIN.reconcile(POOL, 3, 30, "index.html"))
+run(PIN.reconcile(POOL, 9003, 30, "index.html"))
 run(asyncio.sleep(0.2))
 pin2, st2 = PIN.read_pin(30), PIN.status(30)
 check("...then a pass DOES change them: a new stamp, checked, state current",
@@ -828,7 +828,7 @@ outside.mkdir()
 (pins30 / "link").symlink_to(outside)
 check("an artifact's pins exist before it is deleted", pins30.is_dir() and any(pins30.glob("*.html")))
 (DR.state_dir() / "pins" / "31").mkdir(parents=True, exist_ok=True)
-run(ART.delete_artifact(POOL, 3, 30))
+run(ART.delete_artifact(POOL, 9003, 30))
 check("delete_artifact removes that artifact's pins dir", not pins30.exists())
 check("...follows no link out of it", (outside / "keep.txt").read_text() == "not ours")
 check("...and leaves another artifact's pins alone", (DR.state_dir() / "pins" / "31").is_dir())
@@ -844,7 +844,7 @@ BROWSER["up"] = True
 r = write(32, "SLOW d2", desktop_wait_s=0)               # the check is still running
 check("the check is in flight when the delete comes", (r.get("desktop") or {}).get("pending") is True,
       repr(r.get("desktop"))[:160])
-run(ART.delete_artifact(POOL, 3, 32))
+run(ART.delete_artifact(POOL, 9003, 32))
 run(asyncio.sleep(0.8))                                   # the check lands
 check("a check that lands after its artifact was deleted does not recreate its pins dir",
       not (DR.state_dir() / "pins" / "32").exists())
@@ -902,7 +902,7 @@ check("...and the looping bytes are NOT remembered as failed",
 check("...they are recorded as taken off after a reload report (unconfirmed)",
       bool((DR.reload_report(loop2) or {}).get("at")), repr(DR.reload_report(loop2)))
 CALLS.clear()
-run(PIN.reconcile(POOL, 3, 33, "index.html"))
+run(PIN.reconcile(POOL, 9003, 33, "index.html"))
 run(asyncio.sleep(0.2))
 check("...so the shell's reconcile never asks the browser about them again, nor wears them",
       CALLS == [] and "GOOD loop2" not in worn(33))
@@ -927,7 +927,7 @@ def _on_screen(aid):
 
 BROWSER["up"] = False
 CALLS.clear()
-out = run(PIN.wear_current(POOL, 3, 33, "index.html"))
+out = run(PIN.wear_current(POOL, 9003, 33, "index.html"))
 check("wearing it again with no browser: worn, not refused",
       out.get("pinned") is True and "GOOD loop2" in _on_screen(33), repr(out)[:300])
 check("...with a note that it was taken off after an unconfirmed reload report",
@@ -947,7 +947,7 @@ check("the shell reports it again: off again",
       and "GOOD loop1" in _on_screen(33) and DR.reload_report(loop2) is not None)
 BROWSER["up"] = True
 CALLS.clear()
-out = run(PIN.wear_current(POOL, 3, 33, "index.html"))
+out = run(PIN.wear_current(POOL, 9003, 33, "index.html"))
 check("wearing it again with a browser runs the normal check, and a pass wears it",
       CALLS == [loop2] and out.get("pinned") is True
       and (out.get("render") or {}).get("checked") is True and "GOOD loop2" in _on_screen(33),
@@ -971,7 +971,7 @@ ws(34)
 write(34, "GOOD again1", desktop_wait_s=5)
 PIN.write_pin(34, "index.html", ART.render_workspace(ws(34), "index.html"),
               {"checked": True, "ok": True}, origin="set")
-run(ART.delete_artifact(POOL, 3, 34))
+run(ART.delete_artifact(POOL, 9003, 34))
 check("a deleted artifact is recorded as deleted", 34 in PIN._deleted)
 ws(34)
 PIN.write_pin(34, "index.html", doc("GOOD again2"), {"checked": True, "ok": True}, origin="set")

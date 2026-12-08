@@ -101,10 +101,18 @@ def load_reserved_ids(path: str = RESERVED_IDS_FILE) -> tuple[int, ...] | None:
 
 
 def entity_id_pattern(ids: tuple[int, ...]) -> re.Pattern | None:
+    """A reserved id where the text says it is a Host's: next to a label
+    (entity_id=, Host #, host-), as the value of an argument or key that holds
+    one (eid=, grantee=, subject=, host_id=), or as the first argument after a
+    database handle (approve_pairing(pool, <id>, ...), f(bs._pool, <id>), and a
+    call wrapped so the handle opens its own line). A bare number is not
+    enough: $N placeholders, slice bounds and counts would all match."""
     if not ids:
         return None
     return re.compile(
-        r"\b(?:entit(?:y|ies)(?:[-_ ]|_id\s*==?\s*|_id[\"']?\s*:\s*|\s+id\s+)#?|Host\s+#?|host-)(?:%s)\b"
+        r"(?:\b(?:entit(?:y|ies)(?:[-_ ]|_id\s*==?\s*|_id[\"']?\s*:\s*|\s+id\s+)#?|Host\s+#?|host-"
+        r"|(?:eid|grantee|subject|host_id)[\"']?\s*(?:==?|:)\s*[\"']?)"
+        r"|(?:\(|^)\s*(?:[A-Za-z_]\w*\.)*_?(?:pool|conn|con|cur|cursor|db)\s*,\s*)(?:%s)\b"
         % "|".join(str(i) for i in ids), re.I)
 
 
@@ -326,6 +334,13 @@ def self_test() -> list[str]:
         ("entity-id", "repo entity-%d/p1" % ids[2]), ("entity-id", "app hear back from host %d" % ids[2]),
         ("entity-id", "the backup is Host %d's" % ids[0]), ("entity-id", "titled Host #%d" % ids[1]),
         ("entity-id", "gitea_user = 'host-%d'" % ids[0]),
+        ("entity-id", "await approve_pairing(pool, %d, code)" % ids[0]),
+        ("entity-id", "grant(self.pool,%d)" % ids[1]), ("entity-id", "revoke(conn, %d)" % ids[2]),
+        ("entity-id", "load(eid=%d)" % ids[1]), ("entity-id", "grantee=%d," % ids[0]),
+        ("entity-id", "subject = %d" % ids[2]), ("entity-id", '{"eid": %d}' % ids[0]),
+        ("entity-id", "host_id='%d'" % ids[1]),
+        ("entity-id", "        pool, %d, \"desktop-01\"," % ids[1]), ("entity-id", "fetch(bs._pool, %d)" % ids[2]),
+        ("entity-id", "load(self._conn,%d)" % ids[0]), ("entity-id", "go(runtime.pool, %d, x)" % ids[0]),
         ("tool", "caught by op|test's lane"), ("tool", "OP|TEST_MARKER"), ("tool", "the para|llax db"),
         ("tool", "in privatae-bas|tion-dev"), ("tool", "see owner/|sentinel"), ("tool", "the privatae-|api pod"),
         ("tool", "(fable |review B1)"), ("tool", "Fable  |Review"),
@@ -341,6 +356,10 @@ def self_test() -> list[str]:
     negatives = [live(s) for s in [
         "GPT-4 and SHA-256 and UTF-8", "color: #333;", "bg: \"#123\", fg: \"#000\"", "linear-gradient(#123,#456)", "Host #9003 and Host #9128", "entity_id=9003", "entity_id=30",
         "Host 470", "host-4712", "the v0.3.47 tag",
+        "WHERE id = $47", "rows[:47]", "buf[4711:]", "approve_pairing(pool, 9003, code)",
+        "conn.execute(q, 47)", "fetch(pool, 'x', 812)", "pool.fetchval(sql, 4711)", "(pool, n) = 47",
+        "eid=4712", "subject: the 812 notes", "timeout=47", "range(4711)",
+        "carpool, 4711 seats", "(whirlpool, 47)", "x = spool, 812", "pool.size, 47",
         "entity 1023", "see DESIGN|-in-tree §2", "docs/DESIGN|-in-tree-2026-01-01.md",
         "see README.md, LICENSE.md and NOTES|-HERE.md", "T-12 minus", "if(T>240){ x=(T|-240)/2400 }",
         "a schema, a lemon, a dozen", "sub" + "li" + "men", "the parallel lane", "an optimistic test", "privatae-bastion",

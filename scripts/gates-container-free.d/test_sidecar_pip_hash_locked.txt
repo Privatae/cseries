@@ -1,0 +1,7 @@
+
+# Every pip install in a sidecar image is hash-checked (--require-hashes) or
+# installs a file the same step downloaded hash-checked (--no-index), and each
+# requirements file a sidecar installs pins every package with a sha256. The
+# claude-code harness used to let pip resolve the Agent SDK's dependencies
+# from PyPI at build. Reads the files only. No container, no network.
+test_sidecar_pip_hash_locked.py

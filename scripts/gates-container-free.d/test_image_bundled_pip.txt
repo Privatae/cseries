@@ -1,0 +1,8 @@
+
+# No python image ships the stdlib's old pip wheel (ensurepip/_bundled, which
+# `python -m venv` seeds new venvs from): each removes it or swaps in the
+# hash-checked pip it installs. And the release's vulnerability gate looks
+# inside wheels (release.py bundled-wheels + trivy fs), which trivy's image
+# scan does not. Reads Dockerfiles and the workflow, builds OCI layouts in a
+# temp dir. No container, no network.
+test_image_bundled_pip.py

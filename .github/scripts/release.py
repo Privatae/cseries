@@ -60,6 +60,16 @@
         workflow runs it inside each image it publishes, so the list is the
         image's own.
 
+    release.py bundled-wheels LAYOUT_DIR ARCH OUT_DIR
+        Lists what the image holds inside its Python wheels, where trivy's
+        image scan does not look: every .whl left in the image's final
+        filesystem (the layers applied in order, whiteouts honoured), as its
+        own name==version plus the packages it vendors (pip's
+        _vendor/vendor.txt), and every vendor.txt installed loose. Each goes
+        to OUT_DIR/<n>/requirements.txt, which `trivy fs` reads, so the
+        release's vulnerability gate covers a pip wheel kept for `python -m
+        venv` (ensurepip/_bundled) and the CA bundle vendored inside it.
+
 Standard library only: the jobs that run it use the runner's own python3.
 """
 import argparse
@@ -67,8 +77,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
+import zipfile
 
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -167,6 +181,94 @@ def oci_check(layout, image, arch):
             fail(f"{image} {key} is {got_cfg.get(key)!r}, the layout's is {want_cfg.get(key)!r}")
     print(digest)
 
+
+WHEEL_NAME_RE = re.compile(r"^([A-Za-z0-9_.]+)-([0-9][^-]*)-.+\.whl$")
+VENDOR_TXT = "_vendor/vendor.txt"
+
+
+def _member_path(name):
+    """A layer member's path in the image, without ./ or /."""
+    if name.startswith("./"):
+        name = name[2:]
+    return os.path.normpath(name.lstrip("/") or ".")
+
+
+def _pins(text):
+    """The name==version lines of a vendor.txt, comments dropped."""
+    out = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[^\s;]+$", line):
+            out.append(line)
+    return out
+
+
+def bundled_wheels(layout, arch, out):
+    """Write OUT/<n>/requirements.txt for each wheel and vendor.txt the image keeps."""
+    digest, _ = read_layout(layout, arch)
+    manifest = json.loads(read_blob(layout, digest))
+    layers = [blob_path(layout, l["digest"]) for l in manifest.get("layers") or []]
+    # The final filesystem: path -> index of the layer that last wrote it.
+    keep = {}
+    for n, path in enumerate(layers):
+        with tarfile.open(path, "r:*") as tar:
+            for m in tar:
+                name = _member_path(m.name)
+                d, base = os.path.split(name)
+                # A whiteout hides what the layers below wrote, never what
+                # its own layer adds (the tar may list that first).
+                if base == ".wh..wh..opq":
+                    gone = [k for k, v in keep.items() if v < n and k.startswith(d + "/")]
+                elif base.startswith(".wh."):
+                    t = os.path.join(d, base[len(".wh."):])
+                    gone = [k for k, v in keep.items() if v < n and (k == t or k.startswith(t + "/"))]
+                else:
+                    gone = []
+                for k in gone:
+                    del keep[k]
+                if (m.isfile() or m.islnk()) and not base.startswith(".wh.") and (
+                        name.endswith(".whl") or name.endswith("/" + VENDOR_TXT)):
+                    keep[name] = n
+    os.makedirs(out, exist_ok=True)
+    found = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for n, path in enumerate(layers):
+            mine = sorted(k for k, v in keep.items() if v == n)
+            if not mine:
+                continue
+            with tarfile.open(path, "r:*") as tar:
+                for m in tar:
+                    name = _member_path(m.name)
+                    if name not in mine or not (m.isfile() or m.islnk()):
+                        continue
+                    src = tar.extractfile(m)
+                    if src is None:
+                        continue
+                    if name.endswith(".whl"):
+                        whl = os.path.join(tmp, "w.whl")
+                        with open(whl, "wb") as f:
+                            shutil.copyfileobj(src, f)
+                        pins = []
+                        hit = WHEEL_NAME_RE.match(os.path.basename(name))
+                        if hit:
+                            pins.append(f"{hit.group(1)}=={hit.group(2)}")
+                        try:
+                            with zipfile.ZipFile(whl) as z:
+                                for inner in z.namelist():
+                                    if inner.endswith("/" + VENDOR_TXT):
+                                        pins += _pins(z.read(inner).decode("utf-8", "replace"))
+                        except zipfile.BadZipFile:
+                            fail(f"{name} in {layout} is not a wheel")
+                    else:
+                        pins = _pins(src.read().decode("utf-8", "replace"))
+                    found += 1
+                    d = os.path.join(out, f"{found:03d}")
+                    os.makedirs(d)
+                    with open(os.path.join(d, "requirements.txt"), "w", encoding="utf-8") as f:
+                        f.write(f"# /{name}\n" + "".join(p + "\n" for p in pins))
+                    print(f"/{name}: {', '.join(pins) or 'nothing pinned'}")
+    if not found:
+        print("no wheels or vendored package lists in the image")
 
 def index_check(source, amd64, arm64):
     for d in (amd64, arm64):
@@ -518,6 +620,10 @@ def main():
     o.add_argument("layout")
     o.add_argument("image")
     o.add_argument("arch", choices=("amd64", "arm64"))
+    bw = sub.add_parser("bundled-wheels")
+    bw.add_argument("layout")
+    bw.add_argument("arch", choices=("amd64", "arm64"))
+    bw.add_argument("out")
     i = sub.add_parser("index-check")
     i.add_argument("index")
     i.add_argument("amd64")
@@ -551,6 +657,8 @@ def main():
     a = p.parse_args()
     if a.cmd == "oci-check":
         oci_check(a.layout, a.image, a.arch)
+    elif a.cmd == "bundled-wheels":
+        bundled_wheels(a.layout, a.arch, a.out)
     elif a.cmd == "index-check":
         index_check(a.index, a.amd64, a.arm64)
     elif a.cmd == "release-json":

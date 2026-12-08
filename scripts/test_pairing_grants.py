@@ -578,7 +578,7 @@ def test_approve_refuses_a_subject_only_an_old_stored_row_remembers(monkeypatch)
                            "state": "active", "since": ""}],
                 attempts=[], stored_subject=True)
     try:
-        _run(pg.approve_pairing(pool, 3, SERVER, SUBJECT, ["observe"], stepup_code="123456"))
+        _run(pg.approve_pairing(pool, 9003, SERVER, SUBJECT, ["observe"], stepup_code="123456"))
         assert False, "approved a subject the box does not report now"
     except pg.PairingError as e:
         assert e.status == 404, e.detail
@@ -593,7 +593,7 @@ def test_approve_accepts_a_subject_the_box_lists_only_as_an_unapproved_attempt(m
     relay = Relay()
     _wire(monkeypatch, relay)
     pool = Pool(pairings=[], attempts=[{"host_name": SUBJECT, "handle": HANDLE, "since": ""}])
-    res = _run(pg.approve_pairing(pool, 3, SERVER, SUBJECT, ["observe"], stepup_code="123456"))
+    res = _run(pg.approve_pairing(pool, 9003, SERVER, SUBJECT, ["observe"], stepup_code="123456"))
     assert res["approved"] and res["subject_handle"] == HANDLE, res
     assert len(relay.calls) == 1
 

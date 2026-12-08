@@ -192,7 +192,7 @@ def ws(aid):
 
 
 def write(aid, tag):
-    return run(ART.write_files(POOL, 3, aid, [{"path": "index.html", "content": doc(tag)}],
+    return run(ART.write_files(POOL, 9003, aid, [{"path": "index.html", "content": doc(tag)}],
                                desktop_wait_s=5))
 
 
@@ -202,7 +202,7 @@ def settle():
 
 def poll(aid, n=1):
     for _ in range(n):
-        run(PIN.reconcile(POOL, 3, aid, "index.html"))
+        run(PIN.reconcile(POOL, 9003, aid, "index.html"))
         settle()
 
 

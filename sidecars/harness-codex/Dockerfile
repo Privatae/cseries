@@ -17,9 +17,16 @@ FROM python:3.14-slim-bookworm@sha256:5127143f679a1bcf59e6b9ea1a95e6cef8b8d0905b
 # The base image's pip 26.2.1 vendors certifi 2026.6.17, whose emSign roots
 # have compromised intermediate keys (GHSA-6q48-6c7w-9gw2, CRITICAL). pip
 # 26.2.2 vendors the fixed 2026.10.19.
+# The stdlib keeps its own copy of the old pip as the wheel `python -m venv`
+# seeds every new venv from (ensurepip/_bundled; scanners do not look inside
+# wheels). It is swapped for the same hash-checked 26.2.2 wheel, so a venv made
+# in this image gets the fixed pip and `python -m venv` keeps working.
 RUN printf '%s\n' 'pip==26.2.2 --hash=sha256:fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70' > /tmp/pip.txt \
- && python -m pip install --no-cache-dir --require-hashes -r /tmp/pip.txt \
- && rm /tmp/pip.txt
+ && python -m pip download --no-cache-dir --no-deps --require-hashes -r /tmp/pip.txt -d /tmp/pip \
+ && python -m pip install --no-cache-dir --no-index --no-deps /tmp/pip/pip-26.2.2-py3-none-any.whl \
+ && python -c 'import ensurepip, json, pathlib, shutil; d = pathlib.Path(ensurepip.__file__).parent; old = ensurepip._PIP_VERSION; i = d / "__init__.py"; s = i.read_text(); line = "_PIP_VERSION = " + json.dumps(old); assert s.count(line) == 1, line; (d / "_bundled" / f"pip-{old}-py3-none-any.whl").unlink(); shutil.copy2("/tmp/pip/pip-26.2.2-py3-none-any.whl", d / "_bundled"); i.write_text(s.replace(line, "_PIP_VERSION = " + json.dumps("26.2.2")))' \
+ && test "$(python -c 'import ensurepip; print(ensurepip.version())')" = 26.2.2 \
+ && rm -rf /tmp/pip.txt /tmp/pip
 
 # rust-v0.135.0 → rust-v0.149.0 (2026-08-20). The 0.135.0 binary's own model
 # catalog (codex-rs/models-manager/models.json at that tag) tops out at

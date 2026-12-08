@@ -241,6 +241,12 @@ jobs:
               --scanners secret --exit-code 1
             trivy image --skip-db-update --input "$archive" \
               --scanners vuln --severity "$VULN_FAIL_SEVERITY" --ignore-unfixed --exit-code 1
+            # trivy's image scan does not open wheels: list what the image
+            # keeps inside them (pip's vendored packages, the ensurepip copy)
+            # and hold it to the same gate.
+            python .github/scripts/release.py bundled-wheels "$RUNNER_TEMP/oci/$name" "$ARCH" "$RUNNER_TEMP/wheels-$name"
+            trivy fs --skip-db-update --scanners vuln --severity "$VULN_FAIL_SEVERITY" \
+              --ignore-unfixed --exit-code 1 "$RUNNER_TEMP/wheels-$name"
             rc=0
             trivy image --skip-db-update --input "$archive" \
               --scanners vuln --severity "$VULN_REPORT_SEVERITY" --ignore-unfixed --exit-code 3 || rc=$?
@@ -692,6 +698,12 @@ jobs:
             --scanners secret --exit-code 1
           trivy image --skip-db-update --input "$archive" \
             --scanners vuln --severity "$VULN_FAIL_SEVERITY" --ignore-unfixed --exit-code 1
+          # trivy's image scan does not open wheels: list what the image
+          # keeps inside them (pip's vendored packages, the ensurepip copy)
+          # and hold it to the same gate.
+          python .github/scripts/release.py bundled-wheels "$RUNNER_TEMP/oci/layout" "$ARCH" "$RUNNER_TEMP/wheels"
+          trivy fs --skip-db-update --scanners vuln --severity "$VULN_FAIL_SEVERITY" \
+            --ignore-unfixed --exit-code 1 "$RUNNER_TEMP/wheels"
           rc=0
           trivy image --skip-db-update --input "$archive" \
             --scanners vuln --severity "$VULN_REPORT_SEVERITY" --ignore-unfixed --exit-code 3 || rc=$?

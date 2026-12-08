@@ -897,6 +897,35 @@ def _oc_args(tool: str, inp) -> dict:
 
 def parse_opencode(o: dict) -> list[dict] | None:
     t = str(o.get("type") or "").lower()
+    # v2.4.5 (its non-interactive run renderer) adds two part-less lines,
+    # written with their data at the top level beside type/timestamp/sessionID:
+    #   background_wait  jobs[{id, kind, title}]     the run waits on its
+    #                    background jobs; the CLI's own text output for it is
+    #                    "waiting for N background job(s)"
+    #   retry            messageID, attempt, nextRetryAt, error   a model call
+    #                    is retried INSIDE the CLI; its text output is
+    #                    "retrying (attempt N): <error.message>"
+    # Before this both fell through to the generic reader: background_wait
+    # became a raw JSON row, and retry, through its `error` key, an error
+    # with no message. Both are lifecycle notes for the viewer, under the vendor's own
+    # name. Not state "retrying": that is the pod's re-run of the whole CLI,
+    # which the run feed and summary count as a run retry; nor "waiting",
+    # which they read as queued for memory.
+    if t == "background_wait":
+        jobs = [j for j in (o.get("jobs") if isinstance(o.get("jobs"), list) else [])
+                if isinstance(j, dict)]
+        detail = f"waiting for {len(jobs)} background job{'' if len(jobs) == 1 else 's'}"
+        titles = [_txt(j.get("title")) for j in jobs if _txt(j.get("title"))]
+        if titles:
+            detail += ": " + ", ".join(titles[:5]) + (" …" if len(titles) > 5 else "")
+        return [_ev("status", state="background_wait", detail=detail if jobs else "")]
+    if t == "retry":
+        e = o.get("error")
+        msg = _txt(e.get("message") if isinstance(e, dict) else e)
+        att = o.get("attempt")
+        detail = (f"attempt {att}" if isinstance(att, int) and not isinstance(att, bool) else "")
+        detail += (": " if detail and msg else "") + msg
+        return [_ev("status", state="retry", detail=detail)]
     part = o.get("part") if isinstance(o.get("part"), dict) else None
     if part is None:
         if t == "error":
@@ -1020,6 +1049,8 @@ _CURSOR_SAID = "cursor_said"
 # raw view, never printed as the step's result.
 _CURSOR_BULK = frozenset({"beforeFullFileContent", "afterFullFileContent",
                           "diffString", "streamContent", "parsingResult"})
+# Running total of the run's per-model-call usage (below).
+_CURSOR_CALLS = "cursor_calls"
 
 
 def _cursor_tool(o: dict) -> tuple[str, dict]:
@@ -1163,6 +1194,28 @@ def parse_cursor(o: dict, state: dict | None = None) -> list[dict] | None:
             if nums:
                 out.append(_ev("usage", **nums))
         return out
+    if t == "usage" and st == "model_call":
+        # 2026.12.04 can add one frame per model call in its streamed modes
+        # (an opt-in of the CLI's):
+        #   {"type":"usage","subtype":"model_call","model_call_id":…,
+        #    "usage":{inputTokens, outputTokens, cacheReadTokens,
+        #             cacheWriteTokens[, reasoningTokens]},
+        #    "session_id":…, "timestamp_ms":…}
+        # The result frame still carries the turn's total. cursor aggregates
+        # 'last' (compute._USAGE_AGG: each frame contains the ones before), so
+        # each of these is the run's RUNNING total: the result's own total
+        # still wins when it comes, and a run that ends without one reports
+        # every call it made rather than only its last. Without this branch
+        # the generic reader took each frame's own numbers, so a run cut
+        # before its result counted only its last call, and a frame without
+        # numbers was a raw JSON row. Other usage subtypes are left unread on
+        # purpose, so a new one is reviewed, not guessed.
+        u = o.get("usage") if isinstance(o.get("usage"), dict) else {}
+        tot = buf.setdefault(_CURSOR_CALLS, {})
+        for k, v in u.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                tot[k] = tot.get(k, 0) + v
+        return [_ev("usage", **tot)]
     if t == "user":
         # The prompt, echoed back. "user_input" is a lifecycle state both
         # views skip (antigravity sends the same step).

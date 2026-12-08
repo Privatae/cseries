@@ -9,7 +9,9 @@ runs; the text in them is placeholder.
      image Read (a run died at the SDK's 1 MiB default).
   2. cursor: its stream-json reads through its own parser — no raw rows,
      prose fragments joined, the repeated whole message skipped, tool calls
-     with results and edits, the result frame's usage kept.
+     with results and edits, the result frame's usage kept; the
+     per-model-call usage frame (2026.12.04) is usage, counted once.
+     opencode 2.4.5's background_wait and retry lines are status notes.
   3. grok: a mid-step tool_call_update is a lifecycle status, not a raw row;
      the completed update still closes the call.
   4. opencode: (a) the per-run output ceiling is the model's own catalog
@@ -697,6 +699,87 @@ def t_cursor_thinking_between_fragments(EV):
           "".join(t["text"] for t in th) == "checking the fileone more look", json.dumps(th))
 
 
+def t_cursor_model_call_usage(EV, CM):
+    """cursor 2026.12.04's per-model-call usage frame (the shape below is the
+    CLI's own, numbers placeholder). It is usage, never a raw row, and it does
+    not count the run twice next to the result frame's total."""
+    def call(mid, i, o, cr, cw, r=None):
+        u = {"inputTokens": i, "outputTokens": o, "cacheReadTokens": cr, "cacheWriteTokens": cw}
+        if r is not None:
+            u["reasoningTokens"] = r
+        return {"type": "usage", "subtype": "model_call", "model_call_id": mid, "usage": u,
+                "session_id": "s-1", "timestamp_ms": 1}
+    calls = [call("m1", 300, 40, 2000, 100, 25), call("m2", 500, 60, 3000, 0)]
+    head = [{"type": "system", "subtype": "init", "model": "composer-x", "cwd": "/w", "session_id": "s-1"}]
+    result = {"type": "result", "subtype": "success", "is_error": False, "result": "done",
+              "session_id": "s-1", "request_id": "r-1",
+              "usage": {"inputTokens": 800, "outputTokens": 100, "cacheReadTokens": 5000,
+                        "cacheWriteTokens": 100, "reasoningTokens": 25}}
+    fr = _frames(EV, "cursor", [json.dumps(o) for o in head + calls + [result]])
+    raw = [f for f in fr if f["payload"].get("raw")]
+    check("cursor model_call: no line falls to a raw row", not raw, json.dumps(raw)[:300])
+    us = [f["payload"] for f in fr if f["kind"] == "usage"]
+    check("cursor model_call: each call is a usage frame carrying the run's running total",
+          len(us) == 3 and us[0] == calls[0]["usage"]
+          and us[1] == {"inputTokens": 800, "outputTokens": 100, "cacheReadTokens": 5000,
+                        "cacheWriteTokens": 100, "reasoningTokens": 25}, json.dumps(us))
+    agg = CM.aggregate_usage_events(fr, "cursor")
+    check("cursor model_call: with the result's total the run counts once (5900 in, not double)",
+          agg.get("input_tokens") == 5900 and agg.get("output_tokens") == 100
+          and agg.get("cached_input_tokens") == 5000 and agg.get("reasoning_tokens") == 25
+          and agg.get("frame_count") == 1, json.dumps({k: agg.get(k) for k in (
+              "input_tokens", "output_tokens", "cached_input_tokens", "frame_count")}))
+    cut = _frames(EV, "cursor", [json.dumps(o) for o in head + calls])
+    agg2 = CM.aggregate_usage_events(cut, "cursor")
+    check("cursor model_call: a run cut before its result reports every call, not only the last",
+          agg2.get("input_tokens") == 300 + 2000 + 100 + 500 + 3000
+          and agg2.get("output_tokens") == 100, json.dumps(agg2.get("frames")))
+    lone = EV.normalize_line("cursor", json.dumps(call("m3", 7, 1, 0, 0)), 0)
+    check("cursor model_call: stateless, a frame is its own numbers",
+          [e["payload"] for e in lone if e["kind"] == "usage"]
+          == [{"inputTokens": 7, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0}],
+          json.dumps(lone))
+    # A line with nothing but the kind (how a version check probes a new kind).
+    bare = EV.normalize_line("cursor", json.dumps({"type": "usage", "subtype": "model_call",
+                                                    "session_id": "probe"}), 0, {})
+    check("cursor model_call: a frame without numbers is claimed and counts nothing",
+          [e["kind"] for e in bare] == ["usage"] and not bare[0]["payload"]
+          and CM.aggregate_usage_events(bare, "cursor") == {}, json.dumps(bare))
+    other = EV.normalize_line("cursor", json.dumps({"type": "usage", "subtype": "turn",
+                                                     "session_id": "probe"}), 0, {})
+    check("cursor model_call: another usage subtype is not guessed at (stays visible)",
+          any(e["payload"].get("raw") for e in other), json.dumps(other))
+
+
+def t_opencode_wait_and_retry(EV):
+    """opencode 2.4.5's two new part-less lines from its non-interactive run
+    renderer: background_wait {jobs} and retry {messageID, attempt,
+    nextRetryAt, error}. Values are placeholders; the keys are the CLI's.
+    Each is a status note for the viewer, never a raw row, chat or an error."""
+    wait = {"type": "background_wait", "timestamp": 1, "sessionID": "ses_1",
+            "jobs": [{"id": "job_1", "kind": "shell", "title": "npm test"},
+                     {"id": "job_2", "kind": "shell", "title": "build docs"}]}
+    retry = {"type": "retry", "timestamp": 2, "sessionID": "ses_1", "messageID": "msg_1",
+             "attempt": 2, "nextRetryAt": 3, "error": {"message": "provider overloaded"}}
+    for name, line, state, detail in (
+            ("background_wait", wait, "background_wait", "waiting for 2 background jobs: npm test, build docs"),
+            ("retry", retry, "retry", "attempt 2: provider overloaded")):
+        evs = EV.normalize_line("opencode", json.dumps(line), 0, {})
+        check(f"opencode {name}: one status note in the CLI's own words, not raw and not chat",
+              [(e["kind"], e["payload"].get("state"), e["payload"].get("detail")) for e in evs]
+              == [("status", state, detail)] and not evs[0]["payload"].get("raw"), json.dumps(evs))
+    st = EV.normalize_line("opencode", json.dumps(retry), 0, {})[0]["payload"].get("state")
+    check("opencode retry: not the pod's run-level 'retrying' state (the feed counts that as a run retry)",
+          st != "retrying", str(st))
+    # A line with nothing but the kind and a part (how a version check probes a new kind).
+    for k in ("background_wait", "retry"):
+        bare = EV.normalize_line("opencode", json.dumps({"type": k, "timestamp": 0, "sessionID": "probe",
+                                                          "part": {"type": k}}), 0, {})
+        check(f"opencode {k}: a bare line of the kind is claimed",
+              [e["kind"] for e in bare] == ["status"] and not bare[0]["payload"].get("raw"),
+              json.dumps(bare))
+
+
 def t_seeded_output_limit(hc):
     """A seeded worktree reaches the pod without its seed commit, so the pod's
     diff is every seeded file as new and its output-limit check never fires.
@@ -755,6 +838,8 @@ def inner() -> int:
     t_projects_vendor_coverage(CM)
     t_timeseries_vendor_coverage(CM)
     t_cursor_thinking_between_fragments(EV)
+    t_cursor_model_call_usage(EV, CM)
+    t_opencode_wait_and_retry(EV)
     t_seeded_output_limit(hc)
     print()
     if FAILS:

@@ -310,7 +310,9 @@ check("a refusal with no words still says what was refused",
       "refused: uptime on web-1" in _refused_or_ok({"server": "web-1", "op": "uptime", "exit": 126})["result"])
 src_tools = tools_source(ROOT)
 check("mgmt_run routes its result through the refusal check (the session tool is gone)",
-      src_tools.count("return _refused_or_ok(res)") == 1)
+      # (a port or firewall read adds what it can and cannot show to the
+      # checked result: test_listener_reachability.py)
+      src_tools.count("return _refused_or_ok(res)") + src_tools.count("out = _refused_or_ok(res)") == 1)
 
 print("\nthe imported bundle's text is retired")
 from mastercode.runtime import ticket_import as _ti  # noqa: E402

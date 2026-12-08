@@ -1,0 +1,7 @@
+# A live port check carries the machine's firewall facts from its heartbeat
+# posture, and each listener says what is known about reaching it (no for
+# loopback; not known while a firewall's rules are unread; a bounded yes only
+# with no firewall on the machine); a port check and a firewall read both say
+# a filter in front of the machine is invisible to every check run on it.
+# The mgmt service and the pool are stubbed; no DB, no network, no model.
+test_listener_reachability.py

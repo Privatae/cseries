@@ -1422,6 +1422,277 @@ async def _exec_propose_nac_policy(args: dict) -> dict:
 # approved grant inert. They call the server/network services in-process
 # (nac_mgmt.run_mgmt_op, session_lane.run_root_exec), never an HTTP route.
 
+# ── what a port check and a firewall read can and cannot show ────────────────
+# A Host read a port check's "listens on every address" as "open to the
+# internet", and a firewall read's "no rule blocks it" the same way. Neither is
+# shown by anything read on the machine: a socket says what listens, the rules
+# on the machine say what it lets in, and a filter in front of the machine (a
+# cloud provider's firewall, which drops before the network card; an upstream
+# router) is read by no check on it. So a port check carries the machine's own
+# firewall facts, each listener carries what they establish about reaching it,
+# and both results state what no check on the machine can see.
+LISTEN_OP = "observe:sockets"
+FIREWALL_OP = "observe:firewall"
+IN_FRONT_UNSEEN = ("A filter in front of this machine (a cloud provider's firewall, which drops "
+                   "traffic before it reaches the machine, or an upstream router) is invisible "
+                   "to every check run on it: whether a port is reachable from the internet is "
+                   "shown only by a connection tried from outside.")
+LISTEN_READS = ("observe:sockets lists what listens on this machine and on which address "
+                "(0.0.0.0 or [::] is every address). It reads no firewall rule: what reaches "
+                "a port from outside depends on the firewall too. observe:firewall on this "
+                "machine lists the rules themselves (nft ruleset and ufw status). "
+                + IN_FRONT_UNSEEN)
+FIREWALL_READS = ("observe:firewall lists the rules on this machine (nft ruleset and ufw "
+                  "status). " + IN_FRONT_UNSEEN)
+POSTURE_UNKNOWN = "unknown"
+WALL_NONE = "none (no pubwall input chain on this machine)"
+
+
+def _firewall_words(posture) -> dict:
+    """The three firewall fields of a machine's heartbeat posture, in words.
+    Anything the box could not read (absent, "unknown", "timeout", a field it
+    never sent) is "unknown": never "open", never "closed"."""
+    p = posture if isinstance(posture, dict) else {}
+    ufw = p.get("ufw")
+    ufw_w = {"active": "on", "inactive": "off", "absent": "not installed"}.get(ufw, POSTURE_UNKNOWN)
+    pw = p.get("pubwall")
+    if pw == "absent":
+        wall = WALL_NONE
+    elif isinstance(pw, str) and pw.startswith("drop"):
+        wall = "drops what no rule allows (input policy drop)"
+    elif pw == "accept+tdrop":
+        wall = ("accepts by policy and ends in a drop rule: closed while that last rule "
+                "holds (fail-open)")
+    elif pw == "accept":
+        wall = "accepts what no rule drops (input policy accept, no final drop)"
+    else:
+        wall = POSTURE_UNKNOWN
+    ssh = {"scoped": "allowed only from listed source addresses",
+           "unscoped": "allowed from any address"}.get(p.get("ssh22"), POSTURE_UNKNOWN)
+    return {"ufw": ufw_w, "public_wall": wall, "ssh_22": ssh}
+
+
+# How old a heartbeat may be before the posture it carried stops describing
+# the machine's firewall now. The posture is re-read on the box every 5
+# minutes and rides the next beat; three missed refreshes is the bound, the
+# same derivation and number as ALERTS_STALE_AFTER_S above.
+POSTURE_STALE_AFTER_S = ALERTS_STALE_AFTER_S
+
+
+def _beat_age_s(last_seen, now=None) -> float | None:
+    """Seconds since the heartbeat, or None when its time is not readable."""
+    import datetime as _dt
+    t = last_seen
+    if isinstance(t, str):
+        try:
+            t = _dt.datetime.fromisoformat(t)
+        except ValueError:
+            return None
+    if not isinstance(t, _dt.datetime):
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=_dt.timezone.utc)
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    return (now - t).total_seconds()
+
+
+def _listen_firewall(posture, last_seen, now=None) -> dict:
+    """What a live port check result carries beside the sockets: what the
+    check reads, and the machine's own firewall facts as its heartbeat last
+    reported them. A posture on a heartbeat older than POSTURE_STALE_AFTER_S
+    (or one with no readable time) is not the firewall now: its fields read
+    unknown and what it said moves to last_reported."""
+    from server.network import pairing_grants
+    p = posture
+    if isinstance(p, str):
+        try:
+            import json as _json
+            p = _json.loads(p)
+        except ValueError:
+            p = None
+    p = pairing_grants.narrow_posture(p)
+    out = {"reads": LISTEN_READS}
+    if p is None:
+        out.update({k: POSTURE_UNKNOWN for k in ("ufw", "public_wall", "ssh_22")})
+        out["source"] = ("this machine's heartbeat carries no firewall posture (a bastion too old "
+                         "to send it, a machine that is not Linux, or the first beat after a start)")
+        return out
+    seen = last_seen.isoformat() if hasattr(last_seen, "isoformat") else (str(last_seen) if last_seen else None)
+    age = _beat_age_s(last_seen, now)
+    if age is None or age > POSTURE_STALE_AFTER_S:
+        out.update({k: POSTURE_UNKNOWN for k in ("ufw", "public_wall", "ssh_22")})
+        out["last_reported"] = _firewall_words(p)
+        out["stale"] = True
+        when = (f"was last seen {seen}, {int(age // 60)} minutes ago" if age is not None
+                else "carries no readable time")
+        out["source"] = (f"this machine's heartbeat {when}; the posture it carries is re-read "
+                         f"every 5 minutes, so what it last said (last_reported) is not the "
+                         f"firewall now")
+        return out
+    out.update(_firewall_words(p))
+    out["source"] = ("the posture this machine's heartbeat last carried (the machine re-reads it "
+                     "every 5 minutes)" + (f"; heartbeat last seen {seen}" if seen else ""))
+    return out
+
+
+async def _listen_firewall_for(pool, server) -> dict:
+    """_listen_firewall for the machine run_mgmt_op addresses by hostname (its
+    most recently seen heartbeat row). Unreadable reads as unknown."""
+    try:
+        row = await pool.fetchrow(
+            "SELECT posture, last_seen_at FROM network_bastion_heartbeat WHERE hostname=$1 "
+            "ORDER BY last_seen_at DESC NULLS LAST LIMIT 1", str(server or "").strip())
+    except Exception:  # noqa: BLE001 — unreadable is unknown, never open or closed
+        row = None
+    return _listen_firewall(row["posture"] if row else None, row["last_seen_at"] if row else None)
+
+
+# Each listener in words. With the firewall facts beside the list, a Host
+# still turned "listens on every address" into "open to the internet": a note
+# beside a list gets skipped. So each listener carries its bound address in
+# words and what is known about reaching it from another machine. The stdout
+# read here is the bastion's observe:sockets report (privatae-bastion
+# client-go/observe_ops_linux.go socketsReport): JSON {"supported", "reason",
+# "partial", "failed", "sockets": [{"proto", "local", "port", "process",
+# "pid"}]}, where "local" is ss's local address with the port cut off at its
+# LAST colon: "0.0.0.0", "[::]", "*", "127.0.0.53%lo", "[fe80::1]%eth0",
+# "10.0.0.5". A box that reads no sockets answers {"unsupported": <os>}. Of
+# the firewall, the heartbeat posture reads ufw's status line and ONE nft
+# chain, inet pubwall input: with neither on, a firewall in front of the
+# machine and any other rule on it are still unread.
+LISTEN_NOT_BUILT = "Not built"
+LISTEN_LOOPBACK = "no — bound to this machine only"
+# Which networks reach this machine's addresses is not read here, so a yes
+# covers only a machine whose network does.
+LISTEN_YES_FOR = "yes for a machine whose network reaches the address it listens on"
+
+
+def _bound_words(local) -> tuple[str, str] | None:
+    """(kind, words) for a socket's local address as observe:sockets gives it
+    (ss's, port cut off): kind 'loopback' (this machine only), 'every' (every
+    address, or every address on one interface) or 'one' (that one address).
+    None for an address this does not read: never a guess."""
+    import ipaddress
+    if not isinstance(local, str) or not local.strip():
+        return None
+    shown = local.strip()
+    s, iface = shown, ""
+    if s.startswith("["):
+        end = s.find("]")
+        if end < 0:
+            return None
+        rest, s = s[end + 1:], s[1:end]
+        if rest:
+            if not rest.startswith("%"):
+                return None
+            iface = rest[1:]
+    s, _, zone = s.partition("%")
+    iface = iface or zone
+    on = f" on interface {iface}" if iface else ""
+    if s == "*":
+        # ss prints "*" for [::] taking IPv4 too; "*%lo" is that socket held
+        # to the loopback interface (SO_BINDTODEVICE), so this machine only.
+        if iface == "lo":
+            return "loopback", f"this machine only ({shown})"
+        return "every", f"every address{on} ({shown})"
+    try:
+        ip = ipaddress.ip_address(s)
+    except ValueError:
+        return None
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_loopback or iface == "lo":
+        return "loopback", f"this machine only ({shown})"
+    if ip.is_unspecified:
+        return "every", f"every address{on} ({shown})"
+    return "one", f"one address ({shown})"
+
+
+def _outside_verdict(fw) -> str:
+    """What the machine's firewall facts (_listen_firewall's words) establish
+    about reaching a listener on every address or one address from another
+    machine. A firewall that is on, its rules unread, is "not known"; so is a
+    state the heartbeat did not read. "yes" only when ufw is off or not
+    installed AND there is no public wall chain, and then only as far as
+    nothing in front of the machine blocks it."""
+    f = fw if isinstance(fw, dict) else {}
+    if f.get("stale"):
+        return (f"not known: the firewall facts come from a heartbeat older than "
+                f"{POSTURE_STALE_AFTER_S // 60} minutes; observe:firewall on this machine "
+                f"reads the rules now")
+    ufw, wall = f.get("ufw"), f.get("public_wall")
+    on = (["ufw"] if ufw == "on" else []) + (
+        ["the public wall (nft chain inet pubwall input)"]
+        if wall not in (None, POSTURE_UNKNOWN, WALL_NONE) else [])
+    if on:
+        two = len(on) > 1
+        return (f"not known: {' and '.join(on)} {'are' if two else 'is'} on and "
+                f"{'their' if two else 'its'} rules were not read; observe:firewall on this "
+                f"machine reads them")
+    if ufw in ("off", "not installed") and wall == WALL_NONE:
+        # The box cannot see which networks reach its addresses (a home
+        # router, a private network) nor a firewall in front of it (a cloud
+        # provider's drops before the NIC): the yes is bounded by both.
+        return (f"{LISTEN_YES_FOR}, unless a firewall this check does not see blocks it: one in "
+                "front of this machine, or a rule on it outside ufw and the public wall "
+                "(observe:firewall on this machine lists its nft ruleset and ufw status)")
+    unread = [n for n, v in (("ufw", ufw), ("the public wall", wall)) if v in (None, POSTURE_UNKNOWN)]
+    return (f"not known: the state of {' and '.join(unread) or 'the firewall'} was not read; "
+            f"observe:firewall on this machine reads the rules")
+
+
+def _listen_view(stdout, fw) -> dict:
+    """The per-listener view a successful observe:sockets result carries: the
+    keys to add to it. "listeners" is one entry per socket (port, proto,
+    process when given, the bound address in words, from_outside), or a
+    "Not built: <why>" line when the output is not the report this reads; the
+    raw output stays in result.stdout either way. "listeners_incomplete" says
+    when the machine's own read did not finish (a listener can be missing)."""
+    import json
+
+    def not_built(why: str) -> dict:
+        return {"listeners": f"{LISTEN_NOT_BUILT}: {why}. The raw output is result.stdout."}
+
+    try:
+        rep = json.loads(stdout) if isinstance(stdout, str) else None
+    except (ValueError, RecursionError):
+        rep = None
+    if not isinstance(rep, dict):
+        return not_built("the output is not the sockets report observe:sockets returns (a JSON object)")
+    if "unsupported" in rep:
+        return not_built(f"this machine's bastion reads no sockets on its system "
+                         f"({str(rep.get('unsupported'))[:40]})")
+    if rep.get("supported") is False:
+        why = str(rep.get("reason") or "").strip()[:120]
+        return not_built("the machine did not read its sockets" + (f" ({why})" if why else ""))
+    socks = rep.get("sockets")
+    if not isinstance(socks, list):
+        return not_built("the report carries no list of sockets")
+    outside = _outside_verdict(fw)
+    rows = []
+    for s in socks:
+        port = s.get("port") if isinstance(s, dict) else None
+        if isinstance(port, bool) or not isinstance(port, int):
+            return not_built("a socket in the report has no port number")
+        row: dict = {"port": port}
+        for k in ("proto", "process"):
+            if isinstance(s.get(k), str) and s[k].strip():
+                row[k] = s[k].strip()
+        bound = _bound_words(s.get("local"))
+        if bound is None:
+            row["bound"] = f"an address this view does not read ({str(s.get('local'))[:60]})"
+            row["from_outside"] = "not known: this view does not read its bound address"
+        else:
+            row["bound"] = bound[1]
+            row["from_outside"] = LISTEN_LOOPBACK if bound[0] == "loopback" else outside
+        rows.append(row)
+    out: dict = {"listeners": rows}
+    gaps = [str(v)[:120] for v in (rep.get("partial"), rep.get("failed")) if v]
+    if gaps:
+        out["listeners_incomplete"] = (f"The machine's read did not finish ({'; '.join(gaps)}): a "
+                                       f"listener missing from this list may still be there.")
+    return out
+
+
 async def _exec_mgmt_run(args: dict) -> dict:
     """Run an APPROVED management op on a server in the host's mesh. Calls the nac_mgmt SERVICE
     directly (no HTTP shim) — the signed-grant default-deny gate lives in the service, so an
@@ -1454,7 +1725,21 @@ async def _exec_mgmt_run(args: dict) -> dict:
             # the failure ledger stays quiet; the state and the words in
             # `result` are what the host reads back to the person.
             return {"status": "ok", "result": res}
-        return _refused_or_ok(res)
+        out = _refused_or_ok(res)
+        op_name = str(a.get("op") or "").strip()
+        if (out.get("status") == "ok" and isinstance(res, dict) and res.get("exit") == 0
+                and op_name in (LISTEN_OP, FIREWALL_OP)):
+            if op_name == LISTEN_OP:
+                # What listens is not what reaches it: the machine's own
+                # firewall facts ride beside the sockets, and each listener
+                # carries what they establish about reaching it (the raw
+                # output stays).
+                out["firewall"] = await _listen_firewall_for(pool, res.get("server") or a.get("server"))
+                out.update(_listen_view(res.get("stdout"), out["firewall"]))
+            else:
+                # The rules on the machine, and what no rule on it shows.
+                out["reads"] = FIREWALL_READS
+        return out
     except Exception as e:
         return _refused_if_caller(e, f"mgmt_run failed: {getattr(e, 'detail', None) or e}")
 

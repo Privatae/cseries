@@ -510,11 +510,26 @@ check("the trailing-intent arm asks no database question",
       "if _intent:" in guard_src_early
       and guard_src_early.index("if _intent:")
       < guard_src_early.index("backed = await pool.fetchval"))
-check("...and the correction tells the host to make the call THIS round",
-      "MAKE THE CALL NOW" in guard_src_early
+check("...and the correction names the call as the door, THIS round",
+      "the call that line describes, made in this round" in guard_src_early
       and "the rounds to make it in" in guard_src_early)
-check("...and offers the honest alternative, not just the call",
-      "say plainly what you need from the " in guard_src_early)
+check("...and the other door where it cannot be made, as a fact, not a script",
+      "the lookup did not run" in guard_src_early)
+# Corrections state the fact and the doors; none scripts what to say or
+# picks the exit for the model ("Do exactly one of these", "say plainly",
+# "tell the user", a "Correction: ..." line to copy).
+import ast as _ast  # noqa: E402
+_cg_tree = _ast.parse(guard_src_early)
+_cg_doc = {id(n.value) for n in _ast.walk(_cg_tree)
+           if isinstance(n, _ast.Expr) and isinstance(n.value, _ast.Constant)}
+_cg_strings = " ".join(n.value for n in _ast.walk(_cg_tree)
+                       if isinstance(n, _ast.Constant) and isinstance(n.value, str)
+                       and id(n) not in _cg_doc)
+_scripts = [w for w in ("Do exactly one of these", "say plainly", "say so", "tell the user",
+                        "do not mention this message", "\"Correction:", "MAKE THE CALL NOW",
+                        "SET THE TIMER NOW", "CALL THE TOOL NOW")
+            if w.lower() in _cg_strings.lower()]
+check("no correction carries a script (what to say, which exit to take)", not _scripts, str(_scripts))
 check("only the final clause is scanned, so mid-reply narration is quiet",
       "_final_clause" in guard_src_early)
 
@@ -659,9 +674,16 @@ check("the stored turn is draft + repair, so history matches what was on screen"
 check("the injected correction quotes the draft back "
       "(the model cannot otherwise see what it must correct)",
       "text.strip()[:1500]" in guard_src)
-check("...and tells the model the draft was already seen, so it appends a "
-      "correction instead of silently rewriting",
-      "ALREADY SEEN" in guard_src and "APPENDED" in guard_src)
+check("...and says the draft is already on the person's screen, so what comes next "
+      "is appended instead of a silent rewrite",
+      "already on" in guard_src and "APPENDED" in guard_src)
+# The check-back query counts a recent timer only while it is scheduled or
+# running; one set a minute ago that already fired or was cancelled does not
+# back the promise, so the fact must not read "no timer was set".
+check("the check-back correction states what its query reads: no recent timer still on the clock",
+      "minutes is still on the clock" in guard_src
+      and "status IN ('scheduled', 'running')" in guard_src
+      and "timer of this Host's was set" not in guard_src)
 
 # ── 5. negation handling is real logic, not a longer pattern ────────────────
 check("negation is checked in a bounded window before each match",

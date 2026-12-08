@@ -4,6 +4,8 @@
 Checks (no database, no network — runs anywhere the tree is checked out):
   1. Every model-style block carries the finishing rule in its POSITIVE
      form, and no block carries the old prohibition list.
+  1b. Every model-style block carries the evidence rule (what a claim about
+     what the tools can see rests on) exactly once.
   2. The writing-standard block is gone;
      the discipline block is the medium's constraints + the safety
      principles, and no longer carries the negative end-of-reply rule.
@@ -58,6 +60,23 @@ for model in ("claude-opus-5", "claude-opus-4.8", "claude-fable-5-1",
     check(f"{model}: block has no prohibition list",
           not any(b in block for b in BANNED))
 check("empty model id gets no block", ms.build_model_style_block("") == "")
+
+# 1b ── the evidence rule: what a claim rests on, once, in every block ──
+# A Host stated "gone" and "open to the internet" from records that cannot
+# show either. It opens scoped to what the tools can see: every model reads it
+# on every turn, and an unscoped opener reaches general-knowledge and writing
+# requests.
+print("1b. evidence rule (runtime/model_style.py)")
+EVIDENCE = "answer from what you checked, not from what is likely."
+_rule = getattr(ms, "_EVIDENCE_RULE", "")
+check("_EVIDENCE_RULE opens with what an answer rests on, scoped to what the tools can see",
+      _rule.strip().startswith("About anything your tools can see, " + EVIDENCE))
+check("_EVIDENCE_RULE names the records that cannot show a state",
+      "old or empty record" in _rule and "firewall rule" in _rule and "not known" in _rule)
+for model in ("claude-opus-5-5", "claude-opus-latest", "claude-opus-4.8", "claude-fable-5-1",
+              "claude-sonnet-5", "kimi-k3", "gpt-5.3-chat-latest"):
+    block = ms.build_model_style_block(model)
+    check(f"{model}: block carries the evidence rule once", block.count(EVIDENCE) == 1)
 
 # 2 ── the writing standard is gone ──
 # STE rules written for weaker models; model_style (above) is the one

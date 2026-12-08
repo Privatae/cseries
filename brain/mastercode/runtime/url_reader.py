@@ -99,6 +99,26 @@ _MAX_HTML_BYTES = 4 * 1024 * 1024
 # is read in full. The old 200,000 max is gone — it was unreachable anyway
 # (the transcript wall cut at ~60 KB) and there was no offset to read past it.
 _DEFAULT_MAX_CHARS = 40_000
+
+# A DOCUMENT (a PDF, an Office or OpenDocument file, RTF, an email, an
+# archive) is read by the Host's own file readers, the ones an uploaded file
+# goes through (server/readers/docread.py), so a linked PDF and an uploaded one
+# read the same. A document is read WHOLE (half a PDF has no cross-reference
+# table and reads as nothing), so its download is bounded by the size an
+# uploaded file may be (server/routes/context.py MAX_FILE_UPLOAD_BYTES), and a
+# larger one is refused with its size rather than cut. The read itself runs
+# under docread's own per-document budget (pdftext.MAX_SECONDS and friends),
+# off the event loop, in the Host's read slots.
+_MAX_DOC_BYTES = 25 * 1024 * 1024
+# docread readers that take a document's bytes; html, text, csv and tsv are
+# read here as pages and text already.
+_DOC_READERS = frozenset({"pdf", "docx", "xlsx", "pptx", "odf", "rtf", "eml", "archive"})
+# Types a server sends for "a file" without saying which; the body's own
+# signature decides (a PDF starts with %PDF-).
+_UNNAMED_FILE_TYPES = frozenset({"application/octet-stream", "binary/octet-stream",
+                                 "application/download", "application/x-download",
+                                 "application/force-download"})
+_MIME_ALIASES = {"application/x-pdf": "application/pdf", "application/acrobat": "application/pdf"}
 # A recently read page's extracted text, so reading it on with `offset` does
 # not fetch it again. Small and short-lived: (url, fmt) → (t, title, content,
 # meta). A page changes; ten minutes of paging through one does not need to.
@@ -583,11 +603,13 @@ async def _fetch_aiohttp(url: str) -> dict:
                                                     sock_read=_FALLBACK_TIMEOUT_S)) as r:
             loc = r.headers.get("Location") if r.status in _REDIRECT_CODES else None
             if not loc:
+                ctype = r.headers.get("Content-Type") or ""
+                keep = _keeps_bytes(ctype)
                 # One read(n) returns only what is buffered so far, not n
                 # bytes; read until one byte past the bound or EOF, so the
                 # body is whole up to the bound and a cut means the page
                 # really is longer.
-                bound = _MAX_HTML_BYTES
+                bound = _MAX_DOC_BYTES if keep else _MAX_HTML_BYTES
                 buf = bytearray()
                 while len(buf) <= bound:
                     chunk = await r.content.read(bound + 1 - len(buf))
@@ -597,17 +619,22 @@ async def _fetch_aiohttp(url: str) -> dict:
                 cut = len(buf) > bound
                 raw = bytes(buf[:bound])
                 del buf
+                # Leaving the context with the body unread closes the
+                # connection: the rest of an over-bound page is never
+                # downloaded.
+                if keep:
+                    # A document's bytes, never decoded as text.
+                    return {"status": r.status, "body": "", "raw": raw,
+                            "final_url": str(r.url), "via": "aiohttp",
+                            "content_type": ctype, "source_cut": cut}
                 enc = r.charset or "utf-8"
                 try:
                     body = raw.decode(enc, "replace")
                 except LookupError:
                     body = raw.decode("utf-8", "replace")
-                # Leaving the context with the body unread closes the
-                # connection: the rest of an over-bound page is never
-                # downloaded.
                 return {"status": r.status, "body": body,
                         "final_url": str(r.url), "via": "aiohttp",
-                        "content_type": (r.headers.get("Content-Type") or ""),
+                        "content_type": ctype,
                         "source_cut": cut}
         cur = _next_hop(cur, loc, hops)
         hops += 1
@@ -620,7 +647,6 @@ def _fetch_curl_cffi_sync(url: str) -> dict:
     libcurl reads on its own (verified — see the module docstring)."""
     import contextlib
     from curl_cffi import requests as cc
-    bound = _MAX_HTML_BYTES
     # STREAMED (stream=True + iter_content), so the transfer is closed at the
     # bound instead of downloading the whole body and slicing it afterwards —
     # the bound protects pod memory only if nothing past it is ever read. The
@@ -647,6 +673,9 @@ def _fetch_curl_cffi_sync(url: str) -> dict:
             r.close()
             cur = _next_hop(cur, loc, hops)
             hops += 1
+        ctype = r.headers.get("Content-Type") or ""
+        keep = _keeps_bytes(ctype)
+        bound = _MAX_DOC_BYTES if keep else _MAX_HTML_BYTES
         buf = bytearray()
         cut = False
         try:
@@ -661,6 +690,11 @@ def _fetch_curl_cffi_sync(url: str) -> dict:
             r.close()
         raw = bytes(buf)
         del buf
+        final = str(getattr(r, "url", cur) or cur)
+        if keep:
+            # A document's bytes, never decoded as text.
+            return {"status": r.status_code, "body": "", "raw": raw, "final_url": final,
+                    "via": "curl_cffi", "content_type": ctype, "source_cut": cut}
         # Decoded exactly as r.text would: the response's encoding (its
         # Content-Type charset, else utf-8), errors replaced.
         try:
@@ -668,8 +702,8 @@ def _fetch_curl_cffi_sync(url: str) -> dict:
         except (LookupError, UnicodeDecodeError):
             body = raw.decode("utf-8", errors="replace")
         return {"status": r.status_code, "body": body,
-                "final_url": str(getattr(r, "url", cur) or cur), "via": "curl_cffi",
-                "content_type": (r.headers.get("Content-Type") or ""),
+                "final_url": final, "via": "curl_cffi",
+                "content_type": ctype,
                 "source_cut": cut}
 
 
@@ -725,12 +759,88 @@ def _is_raw_text(resp: dict) -> bool:
 
 def _is_page(resp: dict) -> bool:
     """A response we should try to read as a document. An absent Content-Type
-    is treated as readable — plenty of servers omit it — but a declared pdf /
-    image / zip is refused by name rather than fed to an html parser."""
+    is treated as readable — plenty of servers omit it. A document (a pdf,
+    an Office file: _document_of) is read by the Host's file readers before
+    this is asked; any other declared type (an image, a video) is refused by
+    name rather than fed to an html parser."""
     ctype = (resp.get("content_type") or "").lower()
     if not ctype:
         return True
     return any(t in ctype for t in ("html", "xml", "text/plain", "json"))
+
+
+def _document_mime(ctype: str) -> str:
+    """The type docread reads this Content-Type as, when it is a document
+    (_DOC_READERS), else "". Decided before _is_page: an Office type's name
+    carries "xml" (application/vnd.openxmlformats-...) and would otherwise be
+    fed to the html extractor."""
+    mime = (ctype or "").lower().split(";")[0].strip()
+    mime = _MIME_ALIASES.get(mime, mime)
+    if not mime:
+        return ""
+    try:
+        from server.readers.docread import reader_for
+    except Exception:  # noqa: BLE001 — no reader, no document path
+        return ""
+    return mime if reader_for(mime) in _DOC_READERS else ""
+
+
+def _keeps_bytes(ctype: str) -> bool:
+    """Whether a fetcher keeps this body as bytes, under the document bound:
+    a document type, or a type that only says "a file"."""
+    mime = (ctype or "").lower().split(";")[0].strip()
+    return bool(_document_mime(mime)) or mime in _UNNAMED_FILE_TYPES
+
+
+def _document_of(resp: dict) -> str:
+    """The docread type of a fetched body, or "" when it is not a document."""
+    mime = _document_mime(resp.get("content_type") or "")
+    if mime:
+        return mime
+    declared = (resp.get("content_type") or "").lower().split(";")[0].strip()
+    if declared in _UNNAMED_FILE_TYPES and (resp.get("raw") or b"")[:5] == b"%PDF-":
+        return "application/pdf"
+    return ""
+
+
+async def _read_document(clean: str, host: str, resp: dict, mime: str, fmt: str,
+                         cap: int, offset: int, asked: int) -> dict:
+    """A fetched document's text through the Host's file readers, paged like
+    a page and cached for reading on."""
+    raw = resp.get("raw")
+    if raw is None:
+        # The fetcher's own failure (it decides what to keep by the same
+        # _keeps_bytes): the platform's, never the model's input.
+        return {"status": "error", "result": f"{clean} is {mime}; its bytes were not kept."}
+    # What follows is about the document the call named (its size, its
+    # contents), the class of "the Host has no reader for <type>": refused.
+    if resp.get("source_cut"):
+        return _refused(f"{clean} is {mime} larger than {_MAX_DOC_BYTES >> 20} MB, the "
+                        f"size an uploaded file may be; a document is read whole, so "
+                        f"it was not read.")
+    from server.readers import docread
+    from mastercode.attachment_parts import _read_document as _host_read
+    try:
+        reader, text = await _host_read(raw, mime)
+    except docread.Unreadable as e:
+        return _refused(f"{clean} is {mime} and was not read: {e}.")
+    except Exception as e:  # noqa: BLE001 — a failed read is said, never raised
+        log.warning("read_url document read failed for %s: %s", clean, e)
+        return {"status": "error",
+                "result": f"{clean} is {mime} and was not read ({type(e).__name__})."}
+    content = (text or "").strip()
+    if not content:
+        # The uploaded-file path says the same (attachment_parts: "holds no
+        # text"); an ok with empty content says nothing about why.
+        return _refused(f"{clean} is {mime} and was read ({reader}), but it holds no text.")
+    name = (urlsplit(resp.get("final_url") or clean).path.rstrip("/").rsplit("/", 1)[-1]
+            or host)
+    meta = {"final_url": resp.get("final_url") or clean, "via": resp.get("via"),
+            "http_status": resp.get("status"), "source_cut": False, "thin": False,
+            "document": reader}
+    _cache_put((clean, fmt), name[:300], content, meta)
+    return {"status": "ok", "result": _page_result(clean, name[:300], content, meta, cap,
+                                                   offset, asked)}
 
 
 def _try_extract(resp: dict, url: str, fmt: str) -> tuple[tuple[str, str] | None, str]:
@@ -778,6 +888,9 @@ def _page_result(clean, title, content, meta, cap, offset, asked=None) -> dict:
         "http_status": meta["http_status"],
         "offset_unit": "chars",
     }
+    if meta.get("document"):
+        # Which of the Host's file readers read it (pdf, docx, ...).
+        out["document"] = meta["document"]
     if asked is not None and asked > cap and end < total:
         out["clamped"] = (f"asked for {asked} characters; one page carries at most "
                           f"{cap} here — read on from next_offset")
@@ -868,9 +981,12 @@ async def read(url: str, fmt: str = "markdown", max_chars: int | None = None,
             return _refused_if_caller(e, "fetch failed — " + "; ".join(errs))
 
     code = resp["status"]
+    doc_mime = _document_of(resp) if code < 400 else ""
     extracted: tuple[str, str] | None = None
     extract_err = ""
-    if code < 400 and _is_raw_text(resp):
+    if doc_mime:
+        pass  # read below, once the status has been judged
+    elif code < 400 and _is_raw_text(resp):
         # Verbatim: the body IS the document; its title is the file's name.
         _name = (urlsplit(resp.get("final_url") or clean).path.rstrip("/").rsplit("/", 1)[-1]
                  or host)
@@ -888,10 +1004,14 @@ async def read(url: str, fmt: str = "markdown", max_chars: int | None = None,
     if code >= 400:
         return {"status": "error", "result": f"{clean} returned HTTP {code}."}
 
+    if doc_mime:
+        return await _read_document(clean, host, resp, doc_mime, fmt, cap, offset, asked)
+
     if not _is_page(resp) and not _is_raw_text(resp):
         ctype = (resp.get("content_type") or "").split(";")[0].strip()
-        return _refused(f"{clean} is {ctype}, not a web page — "
-                           f"read_url reads html pages.")
+        return _refused(f"{clean} is {ctype}; read_url reads web pages, text files and "
+                        f"documents (PDF, Office, OpenDocument, RTF, email, archives), "
+                        f"and the Host has no reader for {ctype}.")
 
     if not _is_raw_text(resp) and _looks_challenged(resp["body"]):
         return {"status": "blocked",

@@ -1,0 +1,6 @@
+# read_url and research read a linked PDF, Office file, RTF or email through
+# the Host's own file readers (the ones an upload goes through), page it by
+# offset from one download, and say why when one has no text layer or is over
+# the upload bound; a picture is still refused by its type. A local aiohttp
+# server and a stand-in curl_cffi; no pod, no DB, no outside network.
+test_url_reader_documents.py

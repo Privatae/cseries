@@ -155,7 +155,8 @@ from mastercode.runtime.tools_memory import (  # noqa: E402,F401
 )
 from mastercode.runtime.tools_network import (  # noqa: E402,F401
     AGENT_OBSERVATION_CAP, ALERTS_STALE_AFTER_S, ALERTS_STATES, DETECT_COMPARED_STATES,
-    MESH_HARNESS_OPEN_WEB, OPERATOR_ENTITY_ID, PAIRING_LIST_CAP, _CONNECTOR_PAIRING_NEXT,
+    MESH_HARNESS_OPEN_WEB, OPERATOR_ENTITY_ID, PAIRING_LIST_CAP, POSTURE_STALE_AFTER_S,
+    _CONNECTOR_PAIRING_NEXT, _beat_age_s,
     _DETECT_CLASS_COVERAGE_KEY, _DETECT_CLASS_WORDS, _EXEC_FENCE_MARK, _NETWORK_LISTS, _RFC3339_RE,
     _agent_line, _agent_summary, _alerts_counts, _alerts_read_lag_s, _alerts_reading,
     _bastion_alerts_state, _bastion_detect_state, _bastion_embed_readiness,
@@ -168,6 +169,9 @@ from mastercode.runtime.tools_network import (  # noqa: E402,F401
     _exec_quarantine_bastion, _exec_revoke_nac_rule, _exec_suspend_bastion, _fence_command_output,
     _get_network_view, _nac_bastion_row, _nac_status_view, _network_bastion_row,
     _operator_entity_id, _peer_id_for, _propose_next_hint, _refused_or_ok, _rfc3339, lab_rate_text,
+    FIREWALL_OP, FIREWALL_READS, IN_FRONT_UNSEEN, LISTEN_LOOPBACK, LISTEN_NOT_BUILT, LISTEN_OP,
+    LISTEN_READS, LISTEN_YES_FOR, POSTURE_UNKNOWN, WALL_NONE, _bound_words, _firewall_words,
+    _listen_firewall, _listen_firewall_for, _listen_view, _outside_verdict,
 )
 from mastercode.runtime.tools_research import (  # noqa: E402,F401
     RESEARCH_FETCH_CONCURRENCY, _GH_READ_CAP, _exec_github, _exec_github_repo, _exec_github_search,

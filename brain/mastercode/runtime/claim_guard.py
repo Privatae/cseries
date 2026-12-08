@@ -592,36 +592,25 @@ async def find_unbacked_start(pool, text: str, entity_id: int) -> str | None:
             _seen = text.strip()
             _seen = _seen if len(_seen) <= 1500 else ("…" + _seen[-1500:])
             return (
-                "[SYSTEM — do not mention this message to the user]\n"
-                "You just wrote, and THE USER HAS ALREADY SEEN, this:\n\n"
+                "[platform] A fact check on the reply above. It is already on "
+                "the person's screen and cannot be unsent: what comes next is "
+                "APPENDED after it.\n\n"
                 f"---\n{_seen}\n---\n\n"
-                "Its last line says you are about to look something up. YOU "
-                "RETURNED NO TOOL CALL, and that ends the turn: the moment you "
-                "stop writing there is no later moment in it, nothing runs, "
-                "and the user is left watching for a result that is never "
-                "coming. They have to notice and poke you, which costs them "
-                "the whole thread's context and is the exact work your saying "
-                "this was supposed to save them.\n\n"
-                # NOT "you have tool rounds left" — true inside the loop
-                # (session.py:3671) but false for a host that reached here
-                # with no tools at all: `tools` is None (session.py:3238)
-                # unless host_orchestration_enabled (session.py:3258). For
-                # that host option 2 is the right answer, and it must not be
-                # argued out of it by a sentence that isn't true (review).
-                "If that call is one you can make, the rounds to make it in "
-                "are still there.\n\n"
-                "That text is already on their screen and cannot be unsent, so "
-                "whatever you write next is APPENDED to it. Do not silently "
-                "re-write it and do not repeat it — continue from it.\n\n"
-                "Do exactly one of these:\n"
-                "1. MAKE THE CALL NOW — the one you just described, this "
-                "round, then answer from what it returns. This is almost "
-                "always the right move: you already know which call it is.\n"
-                "2. If you cannot make it — say plainly what you need from the "
-                "user and why, e.g. \"Correction: I can't read that from here "
-                "— I need X.\" so the next move is visibly theirs.\n\n"
-                "Never end a turn on a sentence that promises a lookup you "
-                "did not perform."
+                "Its last line announces a lookup. This completion made no "
+                "tool call, so no lookup ran, and a turn that stops here runs "
+                "nothing more: the person would be left waiting for a result "
+                "that is not coming.\n\n"
+                # NOT "you have tool rounds left" — true inside the loop but
+                # false for a host that reached here with no tools at all
+                # (`tools` is None unless host orchestration is enabled). For
+                # that host the second door is the right one, and no sentence
+                # here may argue it out of it (review).
+                "The doors: the call that line describes, made in this round "
+                "if it is on this turn's tool list (the rounds to make it in "
+                "are still there), with the answer taken from what it "
+                "returns; or, where that call cannot be made from here, a "
+                "correction appended to the reply: the lookup did not run, "
+                "and what reaching it would take."
             )
         if _checkback:
             # A timer the host JUST set. The recency bound matters: this
@@ -658,40 +647,36 @@ async def find_unbacked_start(pool, text: str, entity_id: int) -> str | None:
                 "claim guard: entity %d promised to check back with no timer "
                 "on the clock — forcing one repair round", entity_id)
             return (
-                "[SYSTEM — do not mention this message to the user]\n"
-                "You just wrote, and THE USER HAS ALREADY SEEN, this:\n\n"
+                "[platform] A fact check on the reply above. It is already on "
+                "the person's screen and cannot be unsent: what comes next is "
+                "APPENDED after it.\n\n"
                 f"---\n{text.strip()[:1500]}\n---\n\n"
-                "It promises that YOU will come back to this later. Nothing "
-                "will bring you back: this turn is ending, you have no clock "
-                "of your own, and there is no scheduled task for you right "
-                "now. Unless something wakes you, 'later' means the next time "
-                "the user gets tired of waiting and pokes you — which is the "
-                "work you just told them they would not have to do.\n\n"
-                "That text is already on their screen and cannot be unsent, so "
-                "whatever you write next is APPENDED to it. Do not silently "
-                "re-write it and do not repeat it — continue from it.\n\n"
-                "Do exactly one of these:\n"
+                "It says this Host will come back to this later. Nothing is "
+                "set to bring it back: no timer of this Host's set in the "
+                f"last {_RECENT_SECONDS // 60} minutes is still on the clock, "
+                "and no build, agent, "
+                "parallel run or proof of its own is running (a running one wakes "
+                "it when it lands). A Host has no clock of its own; with no "
+                "timer, the next look happens only when the person writes "
+                "again.\n\n"
+                "The doors: "
                 # Through `operate`, because that is the door that works:
                 # schedule_task is a direct op and op='create' is a WRITE, so
                 # calling it straight from the tool loop is refused with "run
                 # it through operate(...)" — one wasted round on top of a
                 # round the guard already spent (review, 2026-09-04).
-                "1. SET THE TIMER NOW — operate(intent='<one sentence to the "
-                "user>', tool='schedule_task', args={'op': 'create', 'title': "
-                "..., 'fire_at': '<ISO-8601 UTC timestamp>', 'prompt': "
-                "'<instructions to your future self>'}). Pick fire_at from "
-                "how long the thing "
-                "actually needs. Write the prompt for a moment when the user "
-                "is NOT there to answer a follow-up: name the app, the "
-                "project and what 'done' looks like, never 'the one we "
-                "discussed'. It fires into this same thread. Then tell the "
-                "user the actual time you will look.\n"
-                "2. If it should NOT be checked automatically — say so "
-                "plainly, e.g. \"Correction: I won't be able to check this on "
-                "my own — ping me when you want another look.\" so they know "
-                "the next move is theirs.\n\n"
-                "Never leave the user believing you will come back when "
-                "nothing is scheduled to bring you back."
+                "a timer, set now — operate(intent='<one sentence to the "
+                "person>', tool='schedule_task', args={'op': 'create', "
+                "'title': ..., 'fire_at': '<ISO-8601 UTC timestamp>', "
+                "'prompt': '<instructions for the moment it fires>'}). It "
+                "fires into this same thread, at a moment the person may not "
+                "be there to answer a follow-up, so its prompt names the app, "
+                "the project and what done looks like (never 'the one we "
+                "discussed'), and fire_at comes from how long the thing "
+                "actually needs; the reply then names the time of the look. "
+                "Or, where it should not be checked automatically, a "
+                "correction appended to the reply: no check is set, and the "
+                "next look starts when the person writes."
             )
         backed = await pool.fetchval(
             "SELECT 1 FROM entity_tasks "
@@ -712,44 +697,35 @@ async def find_unbacked_start(pool, text: str, entity_id: int) -> str | None:
             "claim guard: entity %d drafted an unbacked %s — forcing one "
             "repair round", entity_id,
             "start-claim" if _started else "commitment")
+        _none = (f"No build, compare or agent row of this Host's is running, and "
+                 f"none was opened in the last {_RECENT_SECONDS // 60} minutes")
         _fact = (
-            "It says work has STARTED. It has not: no build, compare or agent "
-            "row exists for you right now, so there is nothing on the bench and "
-            "nothing will ever report back. Reading the bench roster is not "
-            "starting work.\n\n"
+            f"It says work has STARTED. {_none}: nothing is on the bench and "
+            "nothing will report back. Reading the bench roster starts "
+            "nothing.\n\n"
             if _started else
-            "It promises a dispatch — that something is about to go out, or "
-            "that you will report back when it lands. THIS TURN IS ENDING. "
-            "There is no later moment in it: the moment you stop writing, the "
-            "turn is over and nothing further runs. No build, compare or agent "
-            "row exists for you right now, so nothing is going out and nothing "
-            "will ever report back. Reading files is not starting work.\n\n"
+            "It promises a dispatch: something about to go out, or a report "
+            f"when it lands. {_none}, and a turn that stops here runs nothing "
+            "more: nothing is going out and nothing will report back. Reading "
+            "files starts nothing.\n\n"
         )
         return (
-            "[SYSTEM — do not mention this message to the user]\n"
-            "You just wrote, and THE USER HAS ALREADY SEEN, this:\n\n"
+            "[platform] A fact check on the reply above. It is already on the "
+            "person's screen and cannot be unsent: what comes next is APPENDED "
+            "after it.\n\n"
             f"---\n{text.strip()[:1500]}\n---\n\n"
             + _fact
-            + "That text is already on their screen and cannot be unsent, so "
-            "whatever you write next is APPENDED to it. Do not silently "
-            "re-write it and do not repeat it — continue from it.\n\n"
-            "Do exactly one of these:\n"
-            "1. If the user asked you to start it — CALL THE TOOL NOW "
-            "(in a Workbench project: build(action='run', prompt=..., harness=...) "
-            "for a build, with variants=[...] for a compare, build(action='build') "
-            "for a planned phase). "
-            "That makes what you said true; then name what you started and its "
-            "id. Anywhere else, if it is your own platform's work, do it now with "
-            "read or operate in this turn and say what it did, finished, not "
-            "running; dispatch only when the work is reading untrusted content "
-            "(the web, a foreign repo, another's message).\n"
-            "2. If you should NOT start anything — write a short, plain "
-            "correction. Lead with the correction itself, e.g. \"Correction: I "
-            "haven't actually started that yet.\" Say what you have and have not "
-            "done; if starting it is a choice only the user can make, put it in "
-            "the question box (escalate), whose answer comes back into this turn.\n\n"
-            "Never leave the user believing something is running when no row "
-            "exists for it."
+            + "The doors: the tool that starts it, called now, which makes the "
+            "reply true — in a Workbench project build(action='run', "
+            "prompt=..., harness=...) for a build, with variants=[...] for a "
+            "compare, build(action='build') for a planned phase — and the "
+            "reply then names what started and its id. Work on this Host's own "
+            "platform is done now with read or operate in this turn, finished "
+            "rather than running; dispatch is for reading untrusted content (the web, "
+            "a foreign repo, another's message). Where starting it is the "
+            "person's choice, the question box (escalate), whose answer comes "
+            "back into this turn. Where nothing should start, a correction "
+            "appended to the reply: it has not started."
         )
     except Exception as e:
         log.warning("claim guard failed (non-fatal, turn proceeds): %s", e)

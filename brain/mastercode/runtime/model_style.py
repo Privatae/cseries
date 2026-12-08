@@ -173,15 +173,39 @@ sentences; use a short list for three or more parallel items, a small table \
 to compare machines or numbers, and bold only for the one thing the person \
 must not miss."""
 
-_BASE_BLOCK = "## Model calibration\n" + _FINISH_RULE + "\n" + _RECALL_RULE + _PLAIN_WORDS_RULE
+# What a claim rests on. A Host stated that something was gone on the
+# strength of an old record, and that ports were open to the internet on the
+# strength of a listening socket and a firewall rule; neither record can show
+# that. The Host's honesty line covers actions only (prompt_builder
+# "## Honesty"); this is the claims half. It opens scoped to what the tools
+# can see, so a general-knowledge or writing request is not hedged; state the
+# tools cannot see is covered by its "not known" sentence. Every model gets
+# it. Measured on a fixed question set against a Host before and after: the
+# false statements about machine state, reachability and the Host's own
+# records halved, with no rise in hedging on the control questions.
+_EVIDENCE_RULE = """\
+
+About anything your tools can see, answer from what you checked, not from \
+what is likely. Before calling \
+something there or gone, running or stopped, reachable or blocked, safe or \
+broken, or naming why it happened, read it with something that can see it. \
+An old or empty record does not show that something is gone; a listening \
+port or a firewall rule does not show what reaches it from outside; a \
+likely cause is not the cause. When nothing you can run can see it, it is \
+not known: give what you did see and what would show it. Keep what you read \
+apart from what you infer."""
+
+_BASE_BLOCK = ("## Model calibration\n" + _FINISH_RULE + "\n" + _RECALL_RULE + _EVIDENCE_RULE
+               + _PLAIN_WORDS_RULE)
 
 # (pattern, block) — patterns are substring matches on the normalized id
 # (lowercased, "." → "-"). Order matters: first match wins.
+_EVERY_MODEL = _RECALL_RULE + _EVIDENCE_RULE + _PLAIN_WORDS_RULE
 MODEL_STYLE_BLOCKS: list[tuple[str, str]] = [
-    ("opus-5", _OPUS5_BLOCK + _RECALL_RULE + _PLAIN_WORDS_RULE),
-    ("opus-latest", _OPUS5_BLOCK + _RECALL_RULE + _PLAIN_WORDS_RULE),   # alias follows the current Opus
-    ("opus-4-8", _OPUS48_BLOCK + _RECALL_RULE + _PLAIN_WORDS_RULE),
-    ("fable-5", _FABLE5_BLOCK + _RECALL_RULE + _PLAIN_WORDS_RULE),
+    ("opus-5", _OPUS5_BLOCK + _EVERY_MODEL),
+    ("opus-latest", _OPUS5_BLOCK + _EVERY_MODEL),   # alias follows the current Opus
+    ("opus-4-8", _OPUS48_BLOCK + _EVERY_MODEL),
+    ("fable-5", _FABLE5_BLOCK + _EVERY_MODEL),
 ]
 
 
@@ -190,7 +214,7 @@ def build_model_style_block(model_id: str | None) -> str:
 
     A model with a registered counterweight gets it; every other model
     (Sonnet, Kimi, OSS, unknown ids) gets _BASE_BLOCK — the finish-cleanly,
-    date-your-recall and plain-words floor. Before 2026-08-18 the unregistered
+    date-your-recall, evidence and plain-words floor. Before 2026-08-18 the unregistered
     case returned "" ("an unstyled model is never worse than a mis-styled
     one"); that held for the Opus-specific paragraphs and does not hold for
     the universal rules, which is why they are the floor and nothing else

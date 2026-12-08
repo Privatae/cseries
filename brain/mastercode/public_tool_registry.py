@@ -171,7 +171,7 @@ _CHAT_SEARCH_SCHEMAS = {
         "function": {
             "name": "read_url",
             "description": (
-                "Fetch one web page and return its readable text (markdown or text), max_chars from offset. Use it whenever the user names a URL or asks you to read, check, summarise or quote a page; web_search answers a question, this returns what a page says. A site that refuses returns status 'blocked' and is not retried. Returns title, content, total_chars and next_offset — read on with offset=next_offset. http(s) only, one page at a time. Full guidance: skill 'research'."
+                "Fetch one web page or document (PDF, Office) and return its readable text, max_chars from offset. Use it whenever the user names a URL or asks you to read, check, summarise or quote a page; web_search answers a question, this returns what a page says. A site that refuses returns status 'blocked' and is not retried. Returns title, content, total_chars and next_offset — read on with offset=next_offset. http(s) only. Full guidance: skill 'research'."
             ),
             "parameters": {
                 "type": "object",

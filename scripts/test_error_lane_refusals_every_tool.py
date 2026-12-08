@@ -283,7 +283,10 @@ PINNED = {
     "brain/mastercode/runtime/bug_review.py": 0,
     "brain/mastercode/runtime/support_collect.py": 0,
     "brain/mastercode/runtime/ticket_import.py": 1,
-    "brain/mastercode/runtime/url_reader.py": 2,
+    # url_reader.py 2 -> 3 (documents): "its bytes were not kept" is the
+    # fetcher's own failure; a document too large, unreadable or holding no
+    # text goes through refused(), as "no reader for <type>" does.
+    "brain/mastercode/runtime/url_reader.py": 3,
     "brain/mastercode/runtime/scoped_agent.py": 0,
     "brain/mastercode/runtime/kernel_ops.py": 1,
     "brain/mastercode/runtime/direct_ops.py": 0,

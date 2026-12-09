@@ -251,8 +251,11 @@ async def posture(pool, eid: int, machine: str) -> dict:
 _DELTA_SQL = ("SELECT key, severity, evidence, first_seen, last_seen "
               "FROM oversight_findings WHERE resolved_at IS NULL AND machine = $1 "
               "AND key LIKE $2 ORDER BY last_seen DESC LIMIT 500")
+# box_closed_at: the machine closed it (oversight.mark_box_closed). The row
+# stays open in the ledger until a person resolves it, so without this an agent
+# reads a port the machine has closed as one that is still open.
 _DELTA_EVIDENCE = ("fp", "kind", "level", "title", "reason", "exe", "unit", "user",
-                   "machine_first_seen")
+                   "machine_first_seen", "box_closed_at")
 
 
 async def baseline_delta(pool, eid: int, machine: str) -> dict:

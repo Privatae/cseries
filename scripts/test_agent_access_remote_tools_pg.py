@@ -159,7 +159,10 @@ async def main(dsn: str) -> int:
             f"box-a|detect:process|{FP}",
             json.dumps({"fp": FP, "kind": "process", "level": "high", "exe": "/tmp/invented-miner",
                         "title": "A program the baseline does not hold runs on box-a",
-                        "user": "invented", "reason": "not in the baseline"}))
+                        "user": "invented", "reason": "not in the baseline",
+                        # The machine closed it; the ledger row stays open
+                        # until a person resolves it.
+                        "box_closed_at": "2026-01-02T03:04:05Z"}))
 
         reader = await connection(pool, read=True)
         blind = await connection(pool, read=False)
@@ -226,6 +229,9 @@ async def main(dsn: str) -> int:
               and [f.get("fp") for f in bd.get("findings") or []] == [FP]
               and bd["findings"][0].get("exe") == "/tmp/invented-miner",
               "R baseline_delta: the last pass's summary and the open delta findings, not other kinds", bd)
+        check((bd.get("findings") or [{}])[0].get("box_closed_at") == "2026-01-02T03:04:05Z",
+              "R baseline_delta: a finding the machine closed says so, rather than reading as open",
+              bd.get("findings"))
 
         # ── S ──
         wire = json.dumps(answers, default=str)

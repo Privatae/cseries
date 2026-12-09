@@ -79,6 +79,11 @@ LEVEL_FALLBACK = "warn"
 # the line-level guard so a pathological line cannot dominate a batch.
 _LINE_MAX = 64_000
 
+# The box's finding kinds that say a listening socket is open now
+# (client-go/delta.go deltaListenerNew / deltaListenerChanged). `listener_gone`
+# is not here: it reports an absence, not a socket that is still there.
+LISTENER_KINDS = ("listener_new", "listener_changed")
+
 
 def parse_journal(data: bytes) -> tuple[list[dict], int, list[str]]:
     """Parse a range of journal BYTES into lines.
@@ -131,10 +136,26 @@ def parse_journal(data: bytes) -> tuple[list[dict], int, list[str]]:
     return lines, consumed, problems
 
 
-def replay(lines: list[dict], machine: str) -> tuple[dict, list[str], bool]:
+def replay(lines: list[dict], machine: str, closed: dict | None = None,
+           listed: dict | None = None) -> tuple[dict, list[str], bool]:
     """Replay a journal in file order into the open set it describes.
 
     Returns (asserted_by_fp, problems, incomplete).
+
+    `closed`, when given, is filled with fingerprint -> the `at` of its
+    `closed` line, for every fingerprint whose LAST word in this window is a
+    close. A later `opened` or `changed` takes it back out. The ledger records
+    it on the row (mark_box_closed) so a heartbeat no longer moves that row's
+    last_seen; it never resolves anything.
+
+    `listed`, when given, is filled with fingerprint -> the `at` of the
+    `day_open` line that named it still open (its `open_fps`), unless a later
+    `closed` line in this window closes it; a `day_open` naming it takes it out
+    of `closed` in turn. The ledger records it on the row (mark_box_listed) as
+    the box's word that the finding is open, which is what lets a listener row
+    first written before this host read closes move again. It only annotates
+    an existing row: it never creates, re-opens or resolves one, for the reason
+    given below.
 
     `asserted_by_fp` maps fingerprint -> the last line that ASSERTED it, and it
     contains ONLY fingerprints an `opened` or `changed` line named in this
@@ -176,6 +197,14 @@ def replay(lines: list[dict], machine: str) -> tuple[dict, list[str], bool]:
             incomplete = True
             continue
         if t == T_DAY_OPEN:
+            if listed is not None:
+                at = str(ln.get("at") or "").strip()
+                for fp in (ln.get("open_fps") or []):
+                    fp = str(fp or "").strip()
+                    if fp:
+                        listed[fp] = at
+                        if closed is not None:
+                            closed.pop(fp, None)
             continue
         ev = ln.get("event")
         if not isinstance(ev, dict):
@@ -187,11 +216,17 @@ def replay(lines: list[dict], machine: str) -> tuple[dict, list[str], bool]:
             continue
         if t == T_CLOSED:
             asserted.pop(fp, None)
+            if closed is not None:
+                closed[fp] = str(ln.get("at") or "").strip()
+            if listed is not None:
+                listed.pop(fp, None)
             continue
         # opened / changed both assert the finding is open NOW. The last one
         # wins, which is why order matters and why the caller must never sort
         # these.
         asserted[fp] = ln
+        if closed is not None:
+            closed.pop(fp, None)
     return asserted, problems, incomplete
 
 
@@ -222,7 +257,16 @@ def line_to_finding(ln: dict, machine: str, finding_factory) -> dict | None:
     unit = str(entry.get("unit") or "").strip()
     user = str(entry.get("user") or "").strip()
 
-    title = _title(kind, exe or unit or fp, machine)
+    what = exe or unit or fp
+    if kind in LISTENER_KINDS and unit:
+        # A listener's `unit` is its bind point (proto/address:port) and that
+        # is what the person is looking for. Newer boxes also send the holder's
+        # program and account; they go after the bind point rather than in
+        # place of it.
+        holder = exe or str(entry.get("argv_shape") or "").strip()
+        what = unit + (f", held by {holder}" if holder else "") + (
+            f" as {user}" if user else "")
+    title = _title(kind, what, machine)
     evidence = {
         "fp": fp,
         "kind": kind,
@@ -242,6 +286,12 @@ def line_to_finding(ln: dict, machine: str, finding_factory) -> dict | None:
         "baseline": str(ln.get("baseline") or "").strip(),
         "reported_at": str(ln.get("at") or "").strip(),
         "bastion_version": str(ln.get("version") or "").strip(),
+        # The box's word, read by a host that also reads closes, that this
+        # finding is open. A row without it was written before this host read
+        # `closed` lines, so a close may have gone by unrecorded, and
+        # oversight.refresh_listeners does not move it until a later line or
+        # a day's `day_open` list says it is open.
+        "box_open_seen_at": str(ln.get("at") or "").strip() or "unknown",
         "box_evidence": ev.get("evidence") if isinstance(ev.get("evidence"), list) else [],
     }
     if severity == LEVEL_FALLBACK and level not in LEVELS:
@@ -255,7 +305,7 @@ def line_to_finding(ln: dict, machine: str, finding_factory) -> dict | None:
         severity=severity,
         source="store",
         title=title,
-        recommendation=_recommendation(kind, exe or unit or fp),
+        recommendation=_recommendation(kind, what),
         evidence=evidence,
     )
 
@@ -298,15 +348,17 @@ def _recommendation(kind: str, what: str) -> str:
     return base.format(w=what)
 
 
-def findings_from_journal(data: bytes, machine: str, finding_factory
+def findings_from_journal(data: bytes, machine: str, finding_factory,
+                          closed: dict | None = None, listed: dict | None = None
                           ) -> tuple[list[dict], int, list[str], bool]:
     """The whole pure path: journal BYTES -> ledger findings.
 
     Returns (findings, consumed_bytes, problems, incomplete). `consumed_bytes`
     is what the cursor advances by — never past the last complete line.
+    `closed` and `listed` are passed through to replay.
     """
     lines, consumed, problems = parse_journal(data)
-    asserted, replay_problems, incomplete = replay(lines, machine)
+    asserted, replay_problems, incomplete = replay(lines, machine, closed, listed)
     problems.extend(replay_problems)
 
     findings = []
@@ -473,7 +525,20 @@ async def pull_store_findings(pool, entity_id: int, finding_factory,
     out = {"findings": [], "problems": [], "stores": 0, "bytes": 0,
            "incomplete_days": 0, "pending_cursors": [], "skipped": "",
            # machine -> the accounting's verification state, for the result
-           "accounting": {}}
+           "accounting": {},
+           # (machine, fingerprint, at) for every finding the box CLOSED in
+           # what this pass read and did not re-open after. The caller records
+           # it on the row (oversight.mark_box_closed) after the upserts.
+           "closed": [],
+           # (machine, fingerprint, at) for every finding a `day_open` line in
+           # what this pass read named still open and nothing after closed.
+           # The caller records it on the row (oversight.mark_box_listed).
+           "listed": [],
+           # The machines whose journal this pass read to its end with every
+           # read answered, so every `closed` line the box had written by then
+           # is in "closed" above. oversight.refresh_listeners moves a row only
+           # for these: anywhere else a close may be sitting unread.
+           "read_through": []}
     if not force and not await _due_this_pass(pool, entity_id):
         out["skipped"] = "not this pass"
         return out
@@ -535,6 +600,10 @@ async def pull_store_findings(pool, entity_id: int, finding_factory,
                 unreadable_finding(machine, str(e)[:200], finding_factory))
     # Bookkeeping for this pass only; not part of the result.
     out.pop("_host_ca_raised", None)
+    for m, fps in sorted(out.pop("_closed_by_machine", {}).items()):
+        out["closed"].extend((m, fp, at) for fp, at in sorted(fps.items()))
+    for m, fps in sorted(out.pop("_listed_by_machine", {}).items()):
+        out["listed"].extend((m, fp, at) for fp, at in sorted(fps.items()))
     return out
 
 
@@ -766,9 +835,19 @@ async def _pull_one(pool, entity_id, st, machine, finding_factory, run_dcn_op, o
     cursors = await _cursors(pool, store_id, FINDINGS_SHELF)
     budget = MAX_BYTES_PER_STORE
     read_days = 0
+    # fp -> `at` of its close, across every chunk and day this pass reads, in
+    # file order: replay takes a fingerprint back out when a later line
+    # re-opens it. pull_store_findings turns it into out["closed"].
+    closed = out.setdefault("_closed_by_machine", {}).setdefault(machine, {})
+    listed = out.setdefault("_listed_by_machine", {}).setdefault(machine, {})
+    # Whether this pass reaches the end of every day-file it lists. Every early
+    # stop below — a cap, a short budget, a partial line, an error return —
+    # leaves it False, so the machine is not added to out["read_through"].
+    through = True
 
     for day in sorted(days):
         if read_days >= MAX_DAYS_PER_PASS or budget <= 0:
+            through = False
             break
         cur = cursors.get(day) or {"offset": 0, "sealed": False}
         if cur["sealed"]:
@@ -785,6 +864,7 @@ async def _pull_one(pool, entity_id, st, machine, finding_factory, run_dcn_op, o
         read_days += 1
         path = days[day]["path"]
         day_incomplete = False
+        day_end = False
 
         while budget > 0:
             want = min(RANGE_BYTES, budget)
@@ -820,9 +900,10 @@ async def _pull_one(pool, entity_id, st, machine, finding_factory, run_dcn_op, o
                 out["findings"].append(unreadable_finding(machine, why, finding_factory))
                 return
             if not chunk:
+                day_end = True
                 break
             findings, consumed, problems, incomplete = findings_from_journal(
-                chunk, machine, finding_factory)
+                chunk, machine, finding_factory, closed, listed)
             out["findings"].extend(findings)
             out["problems"].extend(f"{machine}: {p}" for p in problems)
             day_incomplete = day_incomplete or incomplete or day in sealed_days
@@ -866,9 +947,14 @@ async def _pull_one(pool, entity_id, st, machine, finding_factory, run_dcn_op, o
                 # A SHORT READ IS EOF. Without this the loop went round once
                 # more and spent a second governed range-read and a second audit
                 # row on every day of every store, on every pass.
+                day_end = True
                 break
+        through = through and day_end
 
         # ONE DAY, ONE COUNT. This used to be incremented inside the read loop,
         # so a sealed day read in four chunks reported four incomplete days.
         if day_incomplete:
             out["incomplete_days"] += 1
+
+    if through:
+        out.setdefault("read_through", []).append(machine)

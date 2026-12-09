@@ -749,6 +749,160 @@ async def apply_findings(pool, plan: dict) -> dict:
     return {"written": written, "failed": failed}
 
 
+# ── a listener that is still there ──────────────────────────────────────────
+#
+# WHY THIS EXISTS. A store finding's row is written when its journal line is
+# read, and the box writes a line only when a finding opens, changes or closes.
+# So a listening port that stays open for a week was one row whose last_seen
+# stayed at the minute the host first read it, and a reader could not tell "it
+# was there once" from "it is there now".
+#
+# The beat cannot name the finding (it carries counts per level, not
+# fingerprints), so the rule is narrow and every part of it is necessary:
+#
+#   - the row is a store finding of a listener kind that says a socket is open
+#     (oversight_store.LISTENER_KINDS), still open in this ledger;
+#   - the box has not CLOSED it: a `closed` line read from its journal is
+#     recorded on the row (mark_box_closed) and stops the refresh for good,
+#     until a later line re-opens it and the upsert replaces the evidence;
+#   - the box has said it is OPEN since this host began reading closes: the
+#     row carries `box_open_seen_at`, set by every opened/changed line read
+#     (line_to_finding) and by a day's `day_open` list (mark_box_listed). A
+#     row written before that read its `closed` lines and dropped them, so
+#     without this a listener that closed last week would start moving again
+#     the day this shipped. A listener open since before then picks it up from
+#     the next day_open line, within a day;
+#   - THIS PASS read the machine's journal to its end (pull_store_findings'
+#     `read_through`) and every write of the pass landed, so any `closed` line
+#     the box had written by then is already marked on its row. Counts alone
+#     cannot stand in for that: with a second finding open at the same level,
+#     a listener that went away still leaves the count above zero, and on a
+#     machine whose store was revoked, expired or unreachable the close would
+#     never be read and the row would move for ever;
+#   - the machine is online, its last pass compared, its process walk did not
+#     fail (a failed walk compares nothing, yet still counts the bastion
+#     binary's own finding at high or critical), listeners were not left out
+#     of that pass, and the pass still counts at least one finding at this
+#     row's level;
+#   - last_seen moves to the time of that pass (the beat's detect.at), never
+#     to the host's clock, never past now(), and never backwards.
+#
+# What that costs, stated: last_seen moves only on passes that read the stores
+# (every STORE_POLL_EVERY_N_PASSES scheduled passes, and every wake), so it
+# trails the socket by up to that interval. What it leaves, stated: a close the
+# box could not journal at all (a day-file at its ceiling drops the lines after
+# it) is never read, and that row moves while its level still counts.
+
+# One statement per machine for every close (or day_open listing) the pass
+# read, not one per fingerprint:
+# a pass catching up on a busy day can read thousands. The key is
+# "<machine>|detect:<kind>|<fp>"; the box's `closed` line names only the fp.
+_MARK_CLOSED_SQL = """
+UPDATE oversight_findings AS f
+   SET evidence = COALESCE(f.evidence, '{}'::jsonb) || jsonb_build_object('box_closed_at', c.at)
+  FROM unnest($2::text[], $3::text[]) AS c(fp, at)
+ WHERE f.source = 'store'
+   AND starts_with(f.key, $1 || '|detect:')
+   AND split_part(substr(f.key, length($1) + 2), '|', 2) = c.fp
+"""
+
+# A day_open listing is the box's own open set at the top of the day, so it
+# also clears a close mark a lost re-open line (a capped day) left behind. It
+# never touches last_seen or resolved_at: the snapshot must not re-open work a
+# person resolved (oversight_store.replay says why).
+_MARK_LISTED_SQL = """
+UPDATE oversight_findings AS f
+   SET evidence = (COALESCE(f.evidence, '{}'::jsonb) - 'box_closed_at')
+                  || jsonb_build_object('box_open_seen_at', c.at)
+  FROM unnest($2::text[], $3::text[]) AS c(fp, at)
+ WHERE f.source = 'store'
+   AND starts_with(f.key, $1 || '|detect:')
+   AND split_part(substr(f.key, length($1) + 2), '|', 2) = c.fp
+"""
+
+_REFRESH_LISTENER_SQL = """
+UPDATE oversight_findings
+   SET last_seen = LEAST($2::timestamptz, now())
+ WHERE source = 'store'
+   AND resolved_at IS NULL
+   AND machine = $1
+   AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS p WHERE starts_with(key, p))
+   AND NOT (COALESCE(evidence, '{}'::jsonb) ? 'box_closed_at')
+   AND evidence ? 'box_open_seen_at'
+   AND evidence->>'level' = ANY($4::text[])
+   AND last_seen < LEAST($2::timestamptz, now())
+"""
+
+
+async def _mark_rows(pool, sql, marks, what) -> int:
+    by_machine: dict = {}
+    for machine, fp, at in (marks or []):
+        by_machine.setdefault(str(machine), {})[str(fp)] = str(at or "unknown")
+    failed = 0
+    for machine, fps in sorted(by_machine.items()):
+        try:
+            await pool.execute(sql, machine, list(fps), list(fps.values()))
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            log.warning("oversight: %s marks failed for %s (%d): %s", what, machine, len(fps), e)
+    return failed
+
+
+async def mark_box_closed(pool, closed) -> int:
+    """Record on each row that the box closed it. Returns how many writes
+    FAILED, so the caller can hold the cursors exactly as it does for the
+    upserts. Touches evidence only: never last_seen, never resolved_at."""
+    return await _mark_rows(pool, _MARK_CLOSED_SQL, closed, "closed")
+
+
+async def mark_box_listed(pool, listed) -> int:
+    """Record on each row that a day_open line named it open. Same contract
+    as mark_box_closed: evidence only, returns how many writes FAILED."""
+    return await _mark_rows(pool, _MARK_LISTED_SQL, listed, "listed")
+
+
+def listener_refresh(bastions: list, read_through=()) -> list:
+    """(machine, pass_time, levels) for each machine whose beat says its open
+    listener findings may still be there. PURE; the rule is the block above.
+    `read_through` is the machines whose journal this pass read to its end."""
+    from server.network.bastion_baseline import _parse_rfc3339
+    from mastercode.runtime.tools import _detect_counts
+    read_through = set(read_through or ())
+    out = []
+    for b in (bastions or []):
+        if not isinstance(b, dict) or not b.get("online"):
+            continue
+        if machine_of(b) not in read_through:
+            continue
+        d = b.get("detect") if isinstance(b.get("detect"), dict) else None
+        if not d or "listener" in (d.get("skipped") or []):
+            continue
+        counts = _detect_counts(d)
+        if not isinstance(counts, dict) or counts.get("walk_failed"):
+            continue
+        levels = [lv for lv in SEVERITIES
+                  if isinstance(counts.get(lv), int) and counts.get(lv) > 0]
+        at = _parse_rfc3339(str(d.get("at") or ""))
+        if not levels or at is None:
+            continue
+        out.append((machine_of(b), at, levels))
+    return out
+
+
+async def refresh_listeners(pool, bastions: list, read_through=()) -> int:
+    """Move last_seen on still-open listener rows; returns rows moved."""
+    from mastercode.runtime.oversight_store import LISTENER_KINDS
+    moved = 0
+    for machine, at, levels in listener_refresh(bastions, read_through):
+        prefixes = [finding_key(machine, f"detect:{k}", "") for k in LISTENER_KINDS]
+        try:
+            res = await pool.execute(_REFRESH_LISTENER_SQL, machine, at, prefixes, levels)
+            moved += int(str(res).rsplit(" ", 1)[-1]) if str(res).startswith("UPDATE") else 0
+        except Exception as e:  # noqa: BLE001
+            log.info("oversight: listener refresh failed for %s (%s)", machine, e)
+    return moved
+
+
 async def run_oversight_ingest(pool, entity_id: int, *, force_store: bool = False) -> dict:
     """One pass: read every bastion's latest beat, fold, merge, write.
 
@@ -795,6 +949,16 @@ async def run_oversight_ingest(pool, entity_id: int, *, force_store: bool = Fals
 
     plan = merge_findings(existing, derived, scope)
     write = await apply_findings(pool, plan)
+    # After the upserts, so a finding opened and then closed inside what this
+    # pass read ends up marked closed rather than re-asserted over the mark.
+    # listed and closed never name the same fingerprint (replay keeps only
+    # each one's last word), so their order here does not matter.
+    write["failed"] += await mark_box_listed(pool, pulled.get("listed"))
+    write["failed"] += await mark_box_closed(pool, pulled.get("closed"))
+    # Only when every write of this pass landed: a failed upsert or close mark
+    # leaves a row that does not yet say what the journal said.
+    listeners_refreshed = (0 if write["failed"] else await refresh_listeners(
+        pool, bastions, pulled.get("read_through") or ()))
     # THE CURSORS MOVE ONLY NOW, after the rows are on disk. Advancing them
     # inside the read loop meant a transient upsert failure — which
     # apply_findings swallows into `write_failed` — lost those findings
@@ -819,6 +983,9 @@ async def run_oversight_ingest(pool, entity_id: int, *, force_store: bool = Fals
         "store_problems": store_problems[:_INBOX_IDENT_MAX],
         "store_skipped": pulled.get("skipped", ""),
         "store_accounting": pulled.get("accounting", {}),
+        "store_closed": len(pulled.get("closed") or []),
+        "store_listed": len(pulled.get("listed") or []),
+        "listeners_refreshed": listeners_refreshed,
         "new": plan["new"],
         "updated": plan["updated"],
         "resolved": plan["resolved"],

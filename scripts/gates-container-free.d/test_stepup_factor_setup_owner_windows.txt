@@ -1,0 +1,2 @@
+# Only the owner's own windows set up the second factor: POST /api/network/nac/stepup/enroll and /confirm refuse a Host-built or community app's token (and a Host-built app that took an owner window's id), whatever scopes it declared; Network and Keys still enroll and confirm. Real routes through FastAPI; stub pool, no pod, no DB.
+test_stepup_factor_setup_owner_windows.py

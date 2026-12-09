@@ -345,6 +345,13 @@ async def _owner_ui(pool, app_id: str) -> bool:
     return row is not None and row["provenance"] in _OWNER_UI_PROVENANCES
 
 
+async def is_owner_window(pool, app_id: str) -> bool:
+    """Is `app_id` one of the owner's own code-asking windows, installed as
+    the platform signed it? The routes that set up the factor itself
+    (routes/network.py, /nac/stepup/enroll and /confirm) admit only these."""
+    return await _owner_ui(pool, app_id)
+
+
 async def _records_of(pool, by: str) -> tuple[tuple[str, ...], str]:
     """(the failures rows a code counts on, whose they are: BY_OWNER, BY_HOST
     or "app:<id>") for the caller `by`. An app that is not one of the owner's

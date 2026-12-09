@@ -1118,7 +1118,29 @@ async def nac_endpoints_list():
             "engine": live["engine"]}
 
 
-@router.post("/nac/stepup/enroll", dependencies=[Depends(requires_permission("write:network"))])
+async def _factor_from_owner_window(request: Request) -> None:
+    """The second factor is set up only from the owner's own windows, as the
+    platform signed them (nac_stepup.is_owner_window: Network and Keys offer
+    it). Enroll hands out the factor's secret, enrolled or not, and confirm
+    arms it, so a scope alone is not enough: an app the Host builds may
+    declare any scope, write:network and resolve:decision among them, and
+    with them could read the secret, or arm a factor whose secret it holds
+    while the person has none yet, and then answer every code check itself.
+    Runs after requires_permission, so a token is present."""
+    tok = getattr(request.state, "app_token", None)
+    if tok is None:
+        raise HTTPException(401, "application token required")
+    pool = brain_service.get_pool()
+    if not pool:
+        raise HTTPException(503, "brain pool not ready")
+    from server.network import nac_stepup
+    if not await nac_stepup.is_owner_window(pool, str(tok.app_id or "")):
+        raise HTTPException(
+            403, "The second factor is set up only from your own Network or Keys window.")
+
+
+@router.post("/nac/stepup/enroll", dependencies=[Depends(requires_permission("write:network")),
+                                                 Depends(_factor_from_owner_window)])
 async def nac_stepup_enroll():
     """Host-authored: provision the step-up TOTP secret + return the otpauth URI for the
     user to scan. Idempotent; the secret never leaves the pod."""
@@ -1135,7 +1157,8 @@ async def nac_stepup_enroll():
     }
 
 
-@router.post("/nac/stepup/confirm", dependencies=[Depends(requires_permission("resolve:decision"))])
+@router.post("/nac/stepup/confirm", dependencies=[Depends(requires_permission("resolve:decision")),
+                                                  Depends(_factor_from_owner_window)])
 async def nac_stepup_confirm(request: Request):
     """User confirms enrollment by entering a code from their authenticator app."""
     pool = brain_service.get_pool()

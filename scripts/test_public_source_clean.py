@@ -26,8 +26,10 @@ identify people. So every comment states its reason in place. This fails on:
   doc-ref   a PLAN-... or DESIGN-... document, or any other capitalised .md
             file name, that is not in this tree
   entity-id an entity id that labels a person's Host, in entity-N, entity_id=N,
-            entity N, Host N, Host #N or host-N form; examples and tests use
-            ids of 9000 and above. The ids are not published with the source:
+            entity N, Host N, Host #N or host-N form, as the value of a name
+            that holds one (peer_entity_id=N, eid: N, owner=N), or as the first
+            argument after a database handle (approve_pairing(pool, N, ...));
+            examples and tests use ids of 9000 and above. The ids are not published with the source:
             they are read from RESERVED_IDS_FILE, one per line. Where that file
             is absent this class is skipped and the run says so; the other
             classes always run
@@ -100,20 +102,44 @@ def load_reserved_ids(path: str = RESERVED_IDS_FILE) -> tuple[int, ...] | None:
     return tuple(ids)
 
 
+# Names that hold a Host's id. The id names (eid, entity_id, host_id) may carry
+# a prefix (peer_entity_id, from_eid, _entity_id) but not letters or digits
+# before it, so a name that merely ends in "eid" is not one. The plain words
+# (entity, subject, owner...) must stand alone: max_per_entity is a count.
+_ID_NAMES = (r"(?:(?<![A-Za-z0-9])(?:eids?|entity_ids?|host_id)"
+             r"|(?<![A-Za-z0-9_])(?:entity|grantee|subject|issuer|owner|peer))")
+# How a value follows one of those names: name=, name: (a type may stand
+# between), or a quoted name as a key, a subscript or an argument pair
+# ("eid": N, d["entity_id"] == N, environ["ENTITY_ID"] = "N",
+# setenv("ENTITY_ID", "N"), setattr(x, "_entity_id", N)).
+_ID_VALUE = (r"(?:[\"']\]?\s*(?:==?|:|,)|(?:\s*:\s*[A-Za-z_][\w.\[\]]*)?\s*(?:==?|:))"
+             r"\s*[\[({]?\s*[\"']?")
+# A database handle: pool, conn, con, cur, cursor or db, dotted (bs._pool),
+# prefixed by words (admin_pool) or by a capitalised word (StubPool, FakeConn),
+# numbered or tagged (pool2, pool_c, db4), or a stub made in place (Pool(),
+# _Pool(True), FakePool(ROW)). A longer word (pool_size, context, config) and a
+# lower-case run-on (whirlpool, spool) are not one.
+_HANDLE = (r"(?:[A-Za-z_]\w*\.)*_*(?:[a-z][a-z0-9]*_)*(?-i:(?:[A-Z][a-z0-9]*)*(?=Pool|Conn|Cur|Db|DB))?"
+           r"(?:pool|conn|con|cursor|cur|db)(?:\d+[a-z]?|_[a-z]{0,2}\d?)?(?:\([^()\n]{0,80}\))?")
+
+
 def entity_id_pattern(ids: tuple[int, ...]) -> re.Pattern | None:
     """A reserved id where the text says it is a Host's: next to a label
-    (entity_id=, Host #, host-), as the value of an argument or key that holds
-    one (eid=, grantee=, subject=, host_id=), or as the first argument after a
-    database handle (approve_pairing(pool, <id>, ...), f(bs._pool, <id>), and a
-    call wrapped so the handle opens its own line). A bare number is not
-    enough: $N placeholders, slice bounds and counts would all match."""
+    (entity_id=, Host #, host-), as the value of a name that holds one (eid=,
+    peer_entity_id:, grantee=, subject=, owner=, host_id=; a type may stand
+    between the name and the value; a quoted name may be a subscript or an
+    argument pair: environ["ENTITY_ID"] = "<id>", setattr(x, "_entity_id", <id>)),
+    or as the first argument after a database handle (approve_pairing(pool,
+    <id>, ...), f(bs._pool, <id>), a stub made in place such as f(Pool(), <id>),
+    and a call wrapped so the handle opens its own line). A bare number is not enough:
+    $N placeholders, slice bounds and counts would all match."""
     if not ids:
         return None
-    return re.compile(
-        r"(?:\b(?:entit(?:y|ies)(?:[-_ ]|_id\s*==?\s*|_id[\"']?\s*:\s*|\s+id\s+)#?|Host\s+#?|host-"
-        r"|(?:eid|grantee|subject|host_id)[\"']?\s*(?:==?|:)\s*[\"']?)"
-        r"|(?:\(|^)\s*(?:[A-Za-z_]\w*\.)*_?(?:pool|conn|con|cur|cursor|db)\s*,\s*)(?:%s)\b"
-        % "|".join(str(i) for i in ids), re.I)
+    alts = "|".join(str(i) for i in ids)
+    labelled = r"\b(?:entit(?:y|ies)(?:[-_ ]|_id\s*==?\s*|_id[\"']?\s*:\s*|\s+id\s+)#?|Host\s+#?|host-)"
+    named = _ID_NAMES + _ID_VALUE
+    after_handle = r"(?:\(|^)\s*" + _HANDLE + r"\s*,\s*"
+    return re.compile("(?:" + labelled + "|" + named + "|" + after_handle + ")(?:" + alts + r")\b", re.I)
 
 
 ENTITY_ID: re.Pattern | None = None  # set by main() from RESERVED_IDS_FILE
@@ -341,6 +367,24 @@ def self_test() -> list[str]:
         ("entity-id", "host_id='%d'" % ids[1]),
         ("entity-id", "        pool, %d, \"desktop-01\"," % ids[1]), ("entity-id", "fetch(bs._pool, %d)" % ids[2]),
         ("entity-id", "load(self._conn,%d)" % ids[0]), ("entity-id", "go(runtime.pool, %d, x)" % ids[0]),
+        # A name with a prefix, a plain id word, a type or a list opener before the value.
+        ("entity-id", "grant(peer_entity_id=%d)" % ids[1]), ("entity-id", "to_eid: %d," % ids[2]),
+        ("entity-id", "bs._entity_id = %d" % ids[0]), ("entity-id", "ENTITY = %d" % ids[1]),
+        ("entity-id", "PEER: int = %d" % ids[2]), ("entity-id", "make(owner=%d)" % ids[0]),
+        ("entity-id", "slip(issuer=%d, ops=())" % ids[1]), ("entity-id", "load(entity=%d)" % ids[2]),
+        ("entity-id", "eids=[%d, 9001]" % ids[0]), ("entity-id", '{"my_entity_id": %d}' % ids[1]),
+        ("entity-id", "from_eid, to_eid = 1, 2; peer = '%d'" % ids[2]),
+        # A handle that is numbered, tagged, prefixed or dotted.
+        ("entity-id", "revoke(pool2, %d)" % ids[0]), ("entity-id", "await f(pool_c,%d, x)" % ids[1]),
+        ("entity-id", "f(pool_, %d)" % ids[2]), ("entity-id", "go(admin_pool, %d)" % ids[0]),
+        ("entity-id", "load(db4, %d)" % ids[1]), ("entity-id", "load(self.ctrl_conn, %d)" % ids[2]),
+        ("entity-id", "    BS._pool, %d," % ids[0]),
+        # A quoted name as a subscript or an argument pair, and a stub pool made in place.
+        ("entity-id", "os.environ[\"ENTITY_ID\"] = \"%d\"" % ids[1]), ("entity-id", "body['entity_id'] == %d)" % ids[2]),
+        ("entity-id", "setenv(\"OPERATOR_ENTITY_ID\", \"%d\")" % ids[0]), ("entity-id", "setattr(BS, '_entity_id', %d)" % ids[1]),
+        ("entity-id", "eids={%d}" % ids[2]), ("entity-id", "pg.approve_pairing(Pool(), %d, S)" % ids[0]),
+        ("entity-id", "f(gw._Pool(), %d)" % ids[1]), ("entity-id", "use(StubPool(rows=[]), %d)" % ids[2]),
+        ("entity-id", "f(FakePool(ROW),%d)" % ids[0]), ("entity-id", "run(_Pool(True), %d, x)" % ids[1]),
         ("tool", "caught by op|test's lane"), ("tool", "OP|TEST_MARKER"), ("tool", "the para|llax db"),
         ("tool", "in privatae-bas|tion-dev"), ("tool", "see owner/|sentinel"), ("tool", "the privatae-|api pod"),
         ("tool", "(fable |review B1)"), ("tool", "Fable  |Review"),
@@ -360,6 +404,13 @@ def self_test() -> list[str]:
         "conn.execute(q, 47)", "fetch(pool, 'x', 812)", "pool.fetchval(sql, 4711)", "(pool, n) = 47",
         "eid=4712", "subject: the 812 notes", "timeout=47", "range(4711)",
         "carpool, 4711 seats", "(whirlpool, 47)", "x = spool, 812", "pool.size, 47",
+        "f(pool_size, 47)", "render(context, 4711)", "load(config, 812)", "f(contents, 47)",
+        "f(pool_size_max, 812)", "(connection_timeout, 47)", "f(dbl, 4711)", "f(pool, x, 812)",
+        "max_per_entity: 47", "entity_count=812", "peers: 4711", "owners = 47", "subject_line = 812",
+        "Reid=47", "rapid=4711", "entityid: 812", "eidetic = 47", "issuer_url: 812", "grantee_ok = 47",
+        "x.eid = n", "owner = other", "peer = None", "entity: <id>",
+        "(Whirlpool, 47)", "f(Spool(), 812)", "f(Pool(), x, 4711)", "f(pool_size(), 47)", "(Contents(), 812)",
+        "rows[eid] = 4711", "('owners', 47)", "d['subject_line'] = 812",
         "entity 1023", "see DESIGN|-in-tree §2", "docs/DESIGN|-in-tree-2026-01-01.md",
         "see README.md, LICENSE.md and NOTES|-HERE.md", "T-12 minus", "if(T>240){ x=(T|-240)/2400 }",
         "a schema, a lemon, a dozen", "sub" + "li" + "men", "the parallel lane", "an optimistic test", "privatae-bastion",

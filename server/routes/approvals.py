@@ -38,9 +38,8 @@ def _no_store(resp: JSONResponse) -> JSONResponse:
 
 
 async def _person(request: Request) -> None:
-    from server.routes.tickets import PERSON_SURFACES
-    tok = getattr(request.state, "app_token", None)
-    if str(getattr(tok, "app_id", "") or "") not in PERSON_SURFACES:
+    from server.routes.tickets import is_person_surface
+    if not await is_person_surface(request):
         raise HTTPException(403, "only your own chat asks for a passkey approval")
     email, _token = await live_session(request.scope)
     if not email:

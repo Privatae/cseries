@@ -21,7 +21,7 @@ logger = logging.getLogger("privatae.brain")
 router = APIRouter(prefix="/api/brain", tags=["brain"])
 
 
-def _memory_audience(request: Request):
+async def _memory_audience(request: Request):
     """Derive the memory read audience from the calling app's token (C7a).
 
     read:brain_memory gates the endpoint; this decides WHAT the holder sees:
@@ -46,7 +46,13 @@ def _memory_audience(request: Request):
         from server.applications.kernel import NATIVE_APPS
     except Exception:
         NATIVE_APPS = frozenset()
-    if app_id in NATIVE_APPS or "read:brain_memory_all" in perms:
+    if "read:brain_memory_all" in perms:
+        return None
+    # A kernel app's id is the full corpus only as the platform signed it: a
+    # Host-built app may declare the id (registry.installed_first_party).
+    from server.applications import registry
+    if app_id in NATIVE_APPS and await registry.installed_first_party(
+            brain_service.get_pool(), app_id):
         return None
     from server.applications.memory_scope import Audience
     return Audience(kind="app", caller_entity_id=None, allowed_scopes=[f"app:{app_id}"])
@@ -347,7 +353,8 @@ async def brain_turn_nudge(turn_id: str, request: Request) -> dict:
         from mastercode.runtime import root_turn as _rt
         _why = await _rt.words_refusal(brain_service.get_pool(), rec.entity_id,
                                        rec.room["thread_id"],
-                                       person=_rt.person_request(request))
+                                       person=await _rt.person_request(
+                                           request, brain_service.get_pool()))
         if _why:
             raise HTTPException(403, _why)
     # Held before anything answers: the words as the turn reads them (secret
@@ -652,7 +659,7 @@ async def put_thread_context(request: Request):
     sets it is taken only from the person's surfaces (routes/limits._person)."""
     body = await request.json()
     from server.routes.limits import _person
-    if isinstance(body, dict) and "turn_allowance_usd" in body and not _person(request):
+    if isinstance(body, dict) and "turn_allowance_usd" in body and not await _person(request):
         raise HTTPException(403, "only the person sets what a turn may spend")
     budget = body.get("budget", None)
     if budget is not None:
@@ -764,7 +771,7 @@ async def put_turn_defaults(request: Request):
     the person's surfaces write here: write:session alone is a scope any
     community app may declare."""
     from server.routes.limits import _person
-    if not _person(request):
+    if not await _person(request):
         raise HTTPException(403, "only the person changes these, from Settings > Limits")
     body = await request.json()
     if not isinstance(body, dict):
@@ -948,7 +955,7 @@ async def search_memory(
     outside provider."""
     return await brain_service.search_memory(
         query=secret_cut.search_words(q, door="memory search", log=logger),
-        limit=limit, audience=_memory_audience(request),
+        limit=limit, audience=await _memory_audience(request),
     )
 
 
@@ -993,7 +1000,7 @@ async def semantic_search(
     )
 
     types = [t.strip() for t in (memory_type or "").split(",") if t.strip()] or None
-    _audience = _memory_audience(request)
+    _audience = await _memory_audience(request)
     # The typed query, cut of its secret shapes before recall embeds it on the
     # Host's embedding endpoint (server/secret_cut.py).
     q = secret_cut.search_words(q, door="memory search", log=logger)
@@ -1127,7 +1134,7 @@ async def list_memories(
 
     # C7a — audience-scope the listing by the caller's app token (applied to BOTH
     # the count and the rows so paging totals match what the app can see).
-    _audience = _memory_audience(request)
+    _audience = await _memory_audience(request)
     if _audience is not None:
         from server.applications.memory_scope import filter_clause
         _clause, _extra = filter_clause(_audience, next_param_index=len(params) + 1)
@@ -1344,7 +1351,7 @@ async def get_memory_detail(memory_id: int, request: Request):
         return {"error": "Brain not initialized"}
 
     where, params = "WHERE id = $1 AND entity_id = $2", [memory_id, brain_service._entity_id]
-    _audience = _memory_audience(request)
+    _audience = await _memory_audience(request)
     if _audience is not None:
         from server.applications.memory_scope import filter_clause
         _clause, _extra = filter_clause(_audience, next_param_index=len(params) + 1)
@@ -1439,7 +1446,7 @@ async def list_memory_slots(request: Request, limit: int = Query(200, ge=1, le=5
     pool = brain_service.get_pool()
     if not pool:
         return {"slots": [], "no_topic": []}
-    if _memory_audience(request) is not None:
+    if await _memory_audience(request) is not None:
         # An app sees memories tagged for it, not the Host's whole slot table.
         raise HTTPException(status_code=403, detail="the slot table is the owner's view")
     eid = brain_service._entity_id

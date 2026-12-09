@@ -262,6 +262,89 @@ def image_baked_ids() -> frozenset[str]:
     return _IMAGE_BAKED_IDS
 
 
+_FIRST_PARTY_IMAGE_IDS: frozenset[str] | None = None
+
+# THE image-baked list (scripts/image_baked_apps.txt). The image copies it to
+# /app/scripts/, beside /app/server/, so this path holds in a source tree and
+# in the image alike.
+_IMAGE_BAKED_LIST = Path(__file__).resolve().parents[2] / "scripts" / "image_baked_apps.txt"
+
+
+def _bundle_ids_signed_first_party(bundle_dir: Path) -> set[str]:
+    """Ids of the bundles in `bundle_dir` whose manifest declares a first-party
+    provenance. Read as plain YAML, not through load_manifest: an older bundle
+    the current loader would refuse still names an id the platform owns."""
+    import yaml as _yaml
+    from server.applications.manifest import DEFAULT_PROVENANCE
+    ids: set[str] = set()
+    for bundle_path in sorted(bundle_dir.glob("*.cseries")):
+        try:
+            raw = _yaml.safe_load(
+                bundles._read_zip(bundle_path.read_bytes()).manifest_yaml) or {}
+            prov = str(raw.get("provenance") or raw.get("tier") or DEFAULT_PROVENANCE)
+            if prov == "premium":  # the older name of standard (manifest.load)
+                prov = "standard"
+            if raw.get("id") and prov in registry.FIRST_PARTY_PROVENANCES:
+                ids.add(str(raw["id"]))
+        except Exception:
+            log.warning("could not read %s for the first-party id set",
+                        bundle_path, exc_info=True)
+    return ids
+
+
+def first_party_ids() -> frozenset[str]:
+    """Every app id the platform itself publishes, whether or not it is
+    installed here: the kernel-required apps, THE image-baked list, and every
+    first-party bundle the image carries (native-bundles AND factory-bundles,
+    which also holds the store-lane apps: browser, security, app-store...).
+
+    A Host-built or store app may not take one of these ids. Installed under
+    it, the app would replace the platform's own window (a fake Network that
+    asks for codes), or be handed what the platform hands that id (the
+    browser's form-filling, an app-store's control of other apps). Cached: it
+    is read from the image, which cannot change while the pod lives."""
+    global _FIRST_PARTY_IMAGE_IDS
+    if _FIRST_PARTY_IMAGE_IDS is not None:
+        return _FIRST_PARTY_IMAGE_IDS
+    from server.applications.kernel import KERNEL_REQUIRED_APPS
+    ids: set[str] = set(KERNEL_REQUIRED_APPS)
+    try:
+        for line in _IMAGE_BAKED_LIST.read_text(encoding="utf-8").splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                ids.add(line)
+    except OSError:
+        log.warning("image-baked list %s unreadable; the bundles alone name "
+                    "the first-party ids", _IMAGE_BAKED_LIST)
+    for bundle_dir in (NATIVE_BUNDLE_DIR, LEGACY_FACTORY_BUNDLE_DIR):
+        if bundle_dir.is_dir():
+            ids |= _bundle_ids_signed_first_party(bundle_dir)
+    _FIRST_PARTY_IMAGE_IDS = frozenset(ids)
+    return _FIRST_PARTY_IMAGE_IDS
+
+
+async def refuse_first_party_id(pool: asyncpg.Pool | None, app_id: str) -> None:
+    """Raise InstallError when an app that is NOT first-party (a Host-built
+    `custom` or a store `community` app) asks for `app_id`, and `app_id` is the
+    platform's: in first_party_ids(), or installed here with a first-party
+    provenance. An app updating its own earlier install of the same id passes:
+    that row holds its own provenance, not a first-party one.
+
+    The words are for the Host to read and pass on, so they say what to do."""
+    taken = app_id in first_party_ids()
+    if not taken and pool is not None:
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT provenance FROM installed_applications WHERE id = $1", app_id)
+        taken = row is not None and row["provenance"] in registry.FIRST_PARTY_PROVENANCES
+    if taken:
+        raise InstallError(
+            f"{app_id!r} is the id of an app that comes with this Host, so an app "
+            f"built here (or from the store) cannot use it: installing it would "
+            f"replace that app. Give your app an id of its own in app.yaml (for "
+            f"example 'my-{app_id}') and ship it again.")
+
+
 def _retired_app_ids() -> frozenset[str]:
     """kernel.RETIRED_APPS, read at call time.
 
@@ -609,6 +692,16 @@ async def install_bundle(
             f"meant to be live again, take it out of RETIRED_APPS; if this is "
             f"your own app, choose an id that is not on that list."
         )
+
+    # First-party id gate. Provenance is fixed by the signer (above), but the
+    # id is whatever the manifest says, and the rest of this function replaces
+    # any install of the same id. So a Host-built app (signed by this Host's
+    # own key, entity_signing: custom only) or a store app (the community key)
+    # declaring id 'network' or 'circles' would replace the platform's own
+    # window, and be trusted where the platform trusts that id. Refused here,
+    # the one entry every source (ship, manual, store, restore) routes through.
+    if manifest.provenance in ("community", "custom"):
+        await refuse_first_party_id(pool, manifest.id)
 
     # Per-entity scope gate — applies to EVERY source (previously only the image
     # path enforced it, so a target_entities-scoped app could install on the

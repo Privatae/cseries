@@ -1159,6 +1159,18 @@ async def app_checks(dsn, snapdir: pathlib.Path):
             json.dumps({"share_scope": ["app:notes"]}))
         app = _FakeRequest(_FakeToken("notes", ["read:brain_memory"]))
         native = _FakeRequest(_FakeToken("oracle", ["read:brain_memory"]))
+        # A kernel app's id is the full corpus only when the app is installed
+        # as the platform signed it; the same id installed as a Host-built
+        # (custom) app is an ordinary app.
+        _ins = ("INSERT INTO installed_applications (id, name, version, provenance, entrypoint) "
+                "VALUES ('oracle', 'Oracle', '1.0.0', $1, 'index.html') "
+                "ON CONFLICT (id) DO UPDATE SET provenance = EXCLUDED.provenance")
+        await bpool.execute(_ins, "custom")
+        got_impostor = await brain_routes.get_memory_detail(untagged, native)
+        check("A a Host-built app with a kernel app's id does not read an untagged memory",
+              not (isinstance(got_impostor, dict) and got_impostor.get("content") == "untagged note"),
+              str(got_impostor)[:200])
+        await bpool.execute(_ins, "native")
         got_untagged = await brain_routes.get_memory_detail(untagged, app)
         got_tagged = await brain_routes.get_memory_detail(tagged, app)
         got_native = await brain_routes.get_memory_detail(untagged, native)

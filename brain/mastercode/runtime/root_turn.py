@@ -440,11 +440,14 @@ WORDS_REFUSAL = ("Not delivered: the root thread takes only the person's own wor
                  "into it.")
 
 
-def person_request(request) -> bool:
+async def person_request(request, pool) -> bool:
     """Whether a route's caller is the person: the app token on the request
-    is Circles' or the Workbench's."""
+    is Circles' or the Workbench's, installed as the platform signed it. A
+    Host-built app may declare either id, so the id alone is not the person
+    (server/applications/registry.installed_first_party)."""
+    from server.applications import registry
     tok = getattr(getattr(request, "state", None), "app_token", None)
-    return str(getattr(tok, "app_id", "") or "") in PERSON_APPS
+    return await registry.token_app_in(pool, tok, PERSON_APPS)
 
 
 async def words_refusal(pool, entity_id, thread_id, *, person: bool, frame=None) -> str | None:

@@ -66,6 +66,10 @@ class _Pool:
         self.bp, self.writes = bp, []
 
     async def fetchrow(self, sql, *a):
+        if "installed_applications" in sql:
+            # the person's Settings, installed as the platform signed it
+            # (registry.installed_first_party)
+            return {"provenance": "native"} if a and a[0] == "settings" else None
         return {"behavioral_params": json.dumps(self.bp) if self.bp is not None else None}
 
     async def execute(self, sql, *a):

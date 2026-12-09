@@ -1,0 +1,2 @@
+# An app id the platform owns stays the platform's: installer refusal + token trust by provenance.
+test_first_party_ids_stay_first_party.py

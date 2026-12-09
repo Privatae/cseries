@@ -185,14 +185,24 @@ async def create_ticket(request: Request) -> dict:
 # Any other holder of write:tickets (a community app declares it,
 # build_contract.COMMUNITY_ALLOWED_SCOPES; the claude-code sidecar only reads)
 # is an app, and the service refuses it on a user_only ticket as it refuses
-# the Host.
+# the Host. The id alone is not enough: a Host-built app may declare any id,
+# so the app must also be installed as the platform signed it
+# (registry.installed_first_party).
 PERSON_SURFACES = frozenset({"circles", "workbench"})
 
 
-def _route_actor(request: Request) -> str:
+async def is_person_surface(request: Request, surfaces: frozenset[str] = PERSON_SURFACES) -> bool:
+    """Is this request's app token one of the person's own windows: its app id
+    in `surfaces` AND that app installed with a first-party provenance?"""
+    from server.applications import registry
+    tok = getattr(request.state, "app_token", None)
+    return await registry.token_app_in(brain_service.get_pool(), tok, surfaces)
+
+
+async def _route_actor(request: Request) -> str:
     tok = getattr(request.state, "app_token", None)
     app_id = str(getattr(tok, "app_id", "") or "")
-    return "user" if app_id in PERSON_SURFACES else f"app:{app_id or 'unknown'}"
+    return "user" if await is_person_surface(request) else f"app:{app_id or 'unknown'}"
 
 
 # ---- Decide ----
@@ -236,7 +246,7 @@ async def decide_ticket(ticket_id: int, request: Request) -> dict:
             seen_event_max=body.get("seen_event_max"),
             stepup_code=body.get("stepup_code"),
             choices=body.get("choices"),
-            actor=_route_actor(request),
+            actor=await _route_actor(request),
         )
     except TicketError as e:
         raise HTTPException(e.status, e.detail)
@@ -257,7 +267,7 @@ async def dismiss_ticket(ticket_id: int, request: Request) -> dict:
     try:
         return await dismiss_ticket_service(
             pool, eid, ticket_id, note=(body or {}).get("note", ""),
-            actor=_route_actor(request),
+            actor=await _route_actor(request),
         )
     except TicketError as e:
         raise HTTPException(e.status, e.detail)

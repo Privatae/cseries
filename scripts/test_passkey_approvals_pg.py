@@ -265,6 +265,13 @@ async def main(dsn: str) -> None:
     secret = await nac_stepup.ensure_stepup_secret(pool)
     await nac_stepup.mark_enrolled(pool)
     raw = nac_stepup._b32decode(secret)
+    # The person's chats, installed as the platform signed them: a chat's app
+    # id is the person only with a first-party provenance
+    # (registry.installed_first_party).
+    for _app in ("circles", "workbench"):
+        await pool.execute(
+            "INSERT INTO installed_applications (id, name, version, provenance, entrypoint) "
+            "VALUES ($1, $1, '1.0.0', 'standard', 'index.html') ON CONFLICT (id) DO NOTHING", _app)
 
     def next_code() -> str:
         CLOCK.now += 30
@@ -279,6 +286,10 @@ async def main(dsn: str) -> None:
     check(st == 200 and j["passkey"] is False, "on an app origin's name: no passkey (the code alone)", j)
     st, j = await route(approvals.passkey_status, request("GET", "/api/approvals/passkey", app_id="notes"))
     check(st == 403, "another app's token is refused", (st, j))
+    await pool.execute("UPDATE installed_applications SET provenance = 'custom' WHERE id = 'circles'")
+    st, j = await route(approvals.passkey_status, request("GET", "/api/approvals/passkey"))
+    await pool.execute("UPDATE installed_applications SET provenance = 'standard' WHERE id = 'circles'")
+    check(st == 403, "a Host-built app that calls itself circles is refused", (st, j))
     SESSION["live"] = False
     st, j = await route(approvals.passkey_status, request("GET", "/api/approvals/passkey"))
     SESSION["live"] = True

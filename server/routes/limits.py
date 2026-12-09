@@ -30,9 +30,11 @@ router = APIRouter(prefix="/api/limits", tags=["limits"])
 PERSON_WRITERS = frozenset({"settings", "circles", "workbench"})
 
 
-def _person(request: Request) -> bool:
-    tok = getattr(request.state, "app_token", None)
-    return str(getattr(tok, "app_id", "") or "") in PERSON_WRITERS
+async def _person(request: Request) -> bool:
+    """The token is one of PERSON_WRITERS, installed as the platform signed it
+    (routes/tickets.is_person_surface): an app id alone is any app's to claim."""
+    from server.routes.tickets import is_person_surface
+    return await is_person_surface(request, PERSON_WRITERS)
 
 
 def _limits():
@@ -56,7 +58,7 @@ async def list_limits():
 async def set_limit(name: str, request: Request):
     """Body {"value": n} sets the limit (0 = no limit); {"value": null} puts
     the default back."""
-    if not _person(request):
+    if not await _person(request):
         raise HTTPException(403, "only the person changes a limit, from Settings; "
                                  "the Host can propose one with limits(op='propose')")
     ul = _limits()

@@ -262,10 +262,28 @@ def unit_checks() -> None:
         def __init__(self, app_id):
             self.state = _St(app_id)
 
-    for app_id in ("settings", "circles", "workbench"):
-        check(LR._person(_Req(app_id)), f"the person's {app_id} may write a limit")
-    for app_id in ("host", "some-community-app", ""):
-        check(not LR._person(_Req(app_id)), f"{app_id or 'no app'} may not")
+    # The person's surfaces count only as the platform signed them
+    # (registry.installed_first_party): a stand-in for that one read.
+    class _Prov:
+        def __init__(self, prov):
+            self.prov = prov
+
+        async def fetchrow(self, sql, *args):
+            return {"provenance": self.prov} if "installed_applications" in sql else None
+
+    from server import brain_service as _BS2
+    _saved_pool = _BS2._pool
+    try:
+        _BS2._pool = _Prov("standard")
+        for app_id in ("settings", "circles", "workbench"):
+            check(asyncio.run(LR._person(_Req(app_id))), f"the person's {app_id} may write a limit")
+        for app_id in ("host", "some-community-app", ""):
+            check(not asyncio.run(LR._person(_Req(app_id))), f"{app_id or 'no app'} may not")
+        _BS2._pool = _Prov("custom")
+        check(not asyncio.run(LR._person(_Req("settings"))),
+              "a Host-built app that calls itself settings may not")
+    finally:
+        _BS2._pool = _saved_pool
     src = tools_source(ROOT)
     # By AST: the text up to the next def was this one function only while both sat in tools.py.
     fn = tools_function("_exec_limits", ROOT)

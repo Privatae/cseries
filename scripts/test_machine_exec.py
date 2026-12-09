@@ -883,6 +883,10 @@ class _ThreadPool:
         return None
 
     async def fetchrow(self, sql, *args):
+        if "FROM installed_applications" in sql:
+            # the person's chats, installed as the platform signed them
+            # (registry.installed_first_party); any other id is not installed
+            return {"provenance": "standard"} if args[0] in ("circles", "workbench") else None
         if "INSERT INTO circles_threads" in sql:
             self.created.append(args)
             return {"id": "22222222-2222-2222-2222-222222222222", "title": args[1], "topic": None,
@@ -1301,7 +1305,7 @@ def test_only_the_persons_words_go_into_a_running_root_turn():
         b = open(os.path.join(ROOT, "server/brain_service.py")).read()
         assert 'and not kwargs.get("system_turn")' in b and "words_refusal(get_pool()" in b
         c = open(os.path.join(ROOT, "server/routes/circles.py")).read()
-        assert "from_person=_root_person(request)" in c
+        assert "from_person=await _root_person(request)" in c
         assert "from_person=True" in turn_source(ROOT)
     finally:
         turn_registry._registry, brain_service._pool, brain_service._entity_id = saved

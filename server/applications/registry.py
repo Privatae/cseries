@@ -366,6 +366,42 @@ async def get(pool: asyncpg.Pool, app_id: str) -> InstalledApp | None:
         return _row_to_app(row) if row else None
 
 
+# The provenances only the platform's own key may sign: trust_store.
+# seed_cseries_key registers that key with exactly these, and
+# installer.install_bundle refuses a bundle whose manifest claims a provenance
+# its signer is not registered for. So a row holding one of these was signed by
+# the platform; a Host-built (custom) or store (community) app never holds one.
+FIRST_PARTY_PROVENANCES = frozenset({"native", "standard"})
+
+
+async def installed_first_party(pool: asyncpg.Pool | None, app_id: Any) -> bool:
+    """Is `app_id` installed here as the platform signed it (native or
+    standard provenance)?
+
+    An app id alone names nothing trustworthy: a Host-built app may declare
+    any id it likes. A route that gives a token's holder the person's or the
+    owner's power because of WHICH app it is asks this too. Anything other
+    than a readable row with a first-party provenance, a failed read
+    included, is False."""
+    if pool is None or not _is_app_id(app_id):
+        return False
+    try:
+        row = await pool.fetchrow(
+            "SELECT provenance FROM installed_applications WHERE id = $1", app_id)
+    except Exception as e:  # noqa: BLE001 — a failed read is "not first-party"
+        log.warning("first-party check for %r could not read the row: %s", app_id, e)
+        return False
+    return row is not None and row["provenance"] in FIRST_PARTY_PROVENANCES
+
+
+async def token_app_in(pool: asyncpg.Pool | None, tok: Any,
+                       app_ids: frozenset[str]) -> bool:
+    """Is the app token `tok` one of `app_ids`, installed as the platform signed
+    it? The check every "this app's token is the person" rule makes."""
+    app_id = str(getattr(tok, "app_id", "") or "")
+    return app_id in app_ids and await installed_first_party(pool, app_id)
+
+
 async def list_active(pool: asyncpg.Pool) -> list[InstalledApp]:
     async with pool.acquire() as conn:
         rows = await conn.fetch(

@@ -1283,12 +1283,13 @@ async def list_conversations(request: Request) -> dict:
     return out
 
 
-def _root_person(request: Request) -> bool:
+async def _root_person(request: Request) -> bool:
     """Whether this request is the person's (runtime/root_turn.person_request:
-    the Circles or Workbench app token). write:circles alone is not: another
-    app may hold it, and the root thread takes only the person's words."""
+    the Circles or Workbench app token, installed as the platform signed it).
+    write:circles alone is not: another app may hold it, and the root thread
+    takes only the person's words."""
     from mastercode.runtime.root_turn import person_request
-    return person_request(request)
+    return await person_request(request, brain_service.get_pool())
 
 
 def _token_holds(request: Request, scope: str) -> bool:
@@ -2360,7 +2361,7 @@ async def put_thread_context(kind: str, thread_id: str, request: Request) -> dic
     except ValueError:
         _body_peek = None
     from server.routes.limits import _person
-    if isinstance(_body_peek, dict) and "turn_allowance_usd" in _body_peek and not _person(request):
+    if isinstance(_body_peek, dict) and "turn_allowance_usd" in _body_peek and not await _person(request):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "only the person sets what a turn may spend")
     if kind not in {"self", "dm", "entity", "circle"}:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "unknown thread kind")
@@ -2755,7 +2756,7 @@ async def send_message(request: Request) -> dict:
                 **({"client_id": _send_client_id} if _send_client_id else {}),
                 # Whether the caller is the person (the Circles or Workbench
                 # app token): the root thread takes only their words.
-                from_person=_root_person(request),
+                from_person=await _root_person(request),
             ),
             media_type="text/event-stream",
             headers=_hdrs,
@@ -3156,7 +3157,8 @@ async def nudge(request: Request) -> dict:
         from mastercode.runtime import root_turn as _rt
         _why = await _rt.words_refusal(brain_service.get_pool(), eid or _rec.entity_id,
                                        _rec.room["thread_id"],
-                                       person=_rt.person_request(request))
+                                       person=await _rt.person_request(
+                                           request, brain_service.get_pool()))
         if _why:
             await _audit(
                 request_id=request_id, entity_id=eid, session_id=session_id,

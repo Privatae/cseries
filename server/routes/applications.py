@@ -813,7 +813,10 @@ async def app_runtime(app_id: str, request: Request) -> dict:
     kernel-owned column an app's own config store cannot reach.
     """
     caller = getattr(request.state, "app_token", None)
-    if caller is not None and caller.app_id not in (app_id, "app-store"):
+    # The App Store drives other apps' backends only as the platform signed
+    # it: an app that merely calls itself 'app-store' is any other app.
+    if caller is not None and caller.app_id != app_id and not await registry.token_app_in(
+            brain_service.get_pool(), caller, frozenset({"app-store"})):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             f"app {caller.app_id!r} may not drive {app_id!r}'s runtime",
@@ -3250,6 +3253,13 @@ async def _pack_and_sign_project(pool, project_id: int, module: str | None = Non
             status.HTTP_400_BAD_REQUEST,
             f"factory-built apps must declare provenance=custom (got {manifest.provenance!r})",
         )
+    # The installer refuses this too (installer.refuse_first_party_id); asked
+    # here as well so the Host hears it before anything is packed or signed,
+    # on the store-publish lane as much as on ship.
+    try:
+        await installer.refuse_first_party_id(pool, manifest.id)
+    except installer.InstallError as e:
+        raise ShipError(status.HTTP_400_BAD_REQUEST, str(e)) from None
 
     try:
         from server.main import app as _fastapi_app

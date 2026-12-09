@@ -102,9 +102,18 @@ export function mergeHistory(
     // Its own turn's row is saved: the row replaces it, even when the bubble
     // errored (a connection that died while the turn finished server-side).
     if (m.turnToken != null && savedTurns.has(`${m.role}:${m.turnToken}`)) return false;
+    // The text fallback never takes a row of ANOTHER turn: an echo that knows
+    // its turn is matched by text only against rows saved with no token. A
+    // later reply that happened to say the same words removed this turn's
+    // reply from the screen.
     return (
       m.error != null ||
-      !recent.some((s) => s.role === m.role && s.text.trim() === m.text.trim())
+      !recent.some(
+        (s) =>
+          s.role === m.role &&
+          (m.turnToken == null || s.turnToken == null) &&
+          s.text.trim() === m.text.trim(),
+      )
     );
   });
 
@@ -136,6 +145,107 @@ export function mergeHistory(
     loose.push(m);
   }
   return [...out, ...loose];
+}
+
+/** Where this visit's part of your Host's feed starts: the rows after
+ * (`at`, `id`) in the feed's own order (created_at, then id; routes/circles.py
+ * read_feed). `id` null: rows sharing `at` are not after it. */
+export interface FeedFloor {
+  at: string;
+  id: number | null;
+}
+
+const rowNumber = (m: ChatMessage): number | null => (/^\d+$/.test(m.id) ? Number(m.id) : null);
+
+export function afterFloor(m: ChatMessage, floor: FeedFloor): boolean {
+  if (m.createdAt !== floor.at) return m.createdAt > floor.at;
+  const n = rowNumber(m);
+  return floor.id != null && n != null && n > floor.id;
+}
+
+/** This visit's rows of a feed read, and the floor they were cut at.
+ *
+ * A turn the page re-joined after a reload (reattach) is on screen as echoes
+ * that carry its token (the session frame's turn_token). Its saved rows were
+ * dated before the page opened: the person's message when the turn started,
+ * the reply when the reply began (session.py writes it at the end, or before
+ * a pop-up hold and again after it, keeping that date). Cut at the opening
+ * floor, they were never read, so the turn's reply could not replace its
+ * echo. When the read holds a row of a turn whose echo is on screen and the
+ * row is not after the floor, the visit starts at that turn's first row: the
+ * floor comes down to just before it, and every row from there on is read
+ * (and read again, so a row rewritten in place is seen). */
+export function visitRows(
+  feed: ChatMessage[],
+  floor: FeedFloor,
+  onScreen: ChatMessage[],
+): { rows: ChatMessage[]; floor: FeedFloor } {
+  const live = new Set<string>();
+  for (const m of onScreen) if (m.turnToken && isLocalEcho(m.id)) live.add(m.turnToken);
+  let f = floor;
+  if (live.size) {
+    const first = feed.find((m) => m.turnToken != null && live.has(m.turnToken) && !afterFloor(m, floor));
+    if (first) f = { at: first.createdAt, id: (rowNumber(first) ?? 0) - 1 };
+  }
+  return { rows: feed.filter((m) => afterFloor(m, f)), floor: f };
+}
+
+/** The Circles topic a turn of your Host's one conversation runs on, from
+ * its registry lane (server/turn_registry.py compose_thread_key):
+ * `thread|{entity}|{thread id}` is a topic, `circles|{entity}|none` the
+ * original conversation. Null for every other lane (a project, the
+ * Workbench, another app). */
+export function circlesTopicOf(threadKey: string | null | undefined): string | null {
+  const parts = (threadKey ?? "").split("|");
+  if (parts.length < 3) return null;
+  if (parts[0] === "thread") return parts.slice(2).join("|") || null;
+  if (parts[0] === "circles" && parts[parts.length - 1] === "none") return "original";
+  return null;
+}
+
+/** The topic of the newest turn RUNNING on any topic of the conversation, from
+ * GET /api/circles/turns/active's entity-wide `turns`; null when none runs.
+ * A reload re-joins it when the topic it looked at first has no turn. */
+export function runningTopic(
+  turns: ReadonlyArray<{ status?: string; thread_key?: string | null; started_at?: number }> | null | undefined,
+): string | null {
+  let best: { at: number; topic: string } | null = null;
+  for (const t of turns ?? []) {
+    if (t.status !== "running") continue;
+    const topic = circlesTopicOf(t.thread_key);
+    if (topic == null) continue;
+    const at = t.started_at ?? 0;
+    if (!best || at > best.at) best = { at, topic };
+  }
+  return best ? best.topic : null;
+}
+
+/** A reload's re-join (use-host-thread boot): the turn running on the topic
+ * the page opened on (`opened`), else the newest turn running on any other
+ * topic, whose topic the page then shows. Returns that other topic when it
+ * was re-joined, else null (one was re-joined on `opened`, or none runs).
+ *
+ * `moved`: the page moved on while the turns were read (a send is under
+ * way, a page was opened, the page closed). The other topic is not adopted
+ * then: adopting it moves the chat's thread key, and a send in flight would
+ * have its stream, its pop-ups and its held words filed under a topic it is
+ * not in. */
+export async function rejoinOnReload(
+  opened: string,
+  io: {
+    reattach: (topic: string) => Promise<boolean>;
+    turns: () => Promise<Parameters<typeof runningTopic>[0]>;
+    same: (a: string, b: string) => boolean;
+    moved: () => boolean;
+    adopt: (topic: string) => void;
+  },
+): Promise<string | null> {
+  if (await io.reattach(opened)) return null;
+  if (io.moved()) return null;
+  const other = runningTopic(await io.turns());
+  if (other == null || io.same(other, opened) || io.moved()) return null;
+  io.adopt(other);
+  return (await io.reattach(other)) ? other : null;
 }
 
 /** Stamp a turn's token on its assistant echo, on the user echo that prompted

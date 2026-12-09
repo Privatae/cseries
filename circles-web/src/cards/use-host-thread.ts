@@ -15,6 +15,7 @@ import {
   decideTicket,
   deleteConversation,
   deleteThread,
+  fetchActiveTurn,
   fetchFeed,
   fetchThread,
   type FeedCursor,
@@ -35,7 +36,7 @@ import {
 import { fetchHostThreads } from "@/lib/cards-api";
 import { ORIGINAL, type ThreadRow } from "@/lib/cards";
 import { isHolding } from "@/lib/holding";
-import { isLocalEcho } from "@/lib/history-merge";
+import { type FeedFloor, isLocalEcho, rejoinOnReload, visitRows } from "@/lib/history-merge";
 import { type Landing, normalizeThreadId, topicTag } from "@/lib/turn-types";
 import type { AttachmentBlock, CarryRef, ChatMessage, FeedTopic, Marker, ModelPick, Target, TurnType } from "@/lib/types";
 
@@ -176,9 +177,10 @@ export function useHostThread() {
   );
   // The newest row of the conversation when the page opened (its time and
   // id): everything after it is this visit's and comes with the feed's
-  // re-reads; a thread's earlier messages are read from it back.
-  const floorRef = useRef<string>("");
-  const floorIdRef = useRef<number | null>(null);
+  // re-reads; a thread's earlier messages are read from it back. A turn
+  // re-joined after a reload brings it down to that turn's first row
+  // (visitRows).
+  const floorRef = useRef<FeedFloor>({ at: "", id: null });
   const [booted, setBooted] = useState(false);
   // The root thread's id, once a feed row names it, and whether the person
   // chose to write there (the only way words reach it from this page).
@@ -199,15 +201,38 @@ export function useHostThread() {
         const rows = mapThreadMessages(r.data.messages, true);
         noteRoot(rows);
         const newest = rows.length ? rows[rows.length - 1] : null;
-        floorRef.current = newest ? newest.createdAt : "";
-        floorIdRef.current = newest && /^\d+$/.test(newest.id) ? Number(newest.id) : null;
+        floorRef.current = {
+          at: newest ? newest.createdAt : "",
+          id: newest && /^\d+$/.test(newest.id) ? Number(newest.id) : null,
+        };
         const mine = [...rows].reverse().find((m) => m.role === "user" && !m.topicMarker && m.topic?.id);
         setLastWritten(mine?.topic?.id ?? null);
         // A turn still running on that topic (a reload mid-turn): followed
-        // again, so the page shows it working at once.
+        // again, so the page shows it working at once. None there: a turn
+        // running on ANY topic of the conversation is (the registry's
+        // entity-wide list), and the blank page shows that topic: a turn on a
+        // topic the person's newest saved message is not in (the Host's own
+        // pick, a topic it opened, a turn it started itself) was never
+        // re-joined.
         const last = mine?.topic?.id ?? ORIGINAL;
         chat.adoptThread(`self:${normalizeThreadId(last)}`);
-        void reattachRef.current(last);
+        void rejoinOnReload(last, {
+          reattach: (topic) => reattachRef.current(topic),
+          turns: async () => {
+            const act = await fetchActiveTurn(last);
+            return act.ok ? act.data.turns : null;
+          },
+          same: (a, b) => normalizeThreadId(a) === normalizeThreadId(b),
+          // The person sent, or a page was opened, while this was read.
+          moved: () =>
+            off ||
+            savedRef.current != null ||
+            statusRef.current === "submitted" ||
+            statusRef.current === "streaming",
+          adopt: (topic) => chat.adoptThread(`self:${normalizeThreadId(topic)}`),
+        }).then((other) => {
+          if (!off && other != null) setLastWritten(normalizeThreadId(other) === ORIGINAL ? null : other);
+        });
       }
       setBooted(true);
       // The conversation's cards, at once: a blank page names no topic.
@@ -249,8 +274,9 @@ export function useHostThread() {
       if (isLocalEcho(m.id) || !/^\d+$/.test(m.id) || !m.topic || normalizeThreadId(m.topic.id) !== topic) continue;
       return { before: m.createdAt, before_id: Number(m.id) };
     }
-    if (floorRef.current && floorIdRef.current != null) {
-      return { before: floorRef.current, before_id: floorIdRef.current + 1 };
+    const floor = floorRef.current;
+    if (floor.at && floor.id != null) {
+      return { before: floor.at, before_id: floor.id + 1 };
     }
     return null;
   }, [messagesRef]);
@@ -332,11 +358,18 @@ export function useHostThread() {
   const reloadFeed = useCallback(async (): Promise<ChatMessage[] | null> => {
     const r = await fetchFeed();
     if (!r.ok) return null;
-    const rows = mapThreadMessages(r.data.messages, true).filter((m) => m.createdAt > floorRef.current);
+    const was = floorRef.current;
+    const { rows, floor } = visitRows(mapThreadMessages(r.data.messages, true), was, messagesRef.current);
+    if (floor.at !== was.at || floor.id !== was.id) {
+      // A re-joined turn's rows start this visit now: what was read ahead
+      // of each thread's earlier messages was cut at the old floor.
+      floorRef.current = floor;
+      for (const topic of [...earlierRef.current.keys()]) forgetEarlier(topic);
+    }
     noteRoot(rows);
     if (rows.length) reconcile(rows);
     return rows;
-  }, [reconcile, noteRoot]);
+  }, [reconcile, noteRoot, messagesRef, forgetEarlier]);
 
   const loadThreads = useCallback(async () => {
     const r = await fetchHostThreads();

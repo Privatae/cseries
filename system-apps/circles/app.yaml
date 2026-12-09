@@ -483,7 +483,7 @@ system: false
 #   Circles points at it: no draft or question waits on you, a support link
 #   says why, and the notices it carried wait on you instead. Bundle rebuilt,
 #   repacked and re-signed.
-version: "0.16.15"
+version: "0.16.17"
 # 0.15.0 (2026-10-10): the
 #   cards, on their own address. cards.html, beside index.html in this
 #   bundle, draws Circles as a deck of cards: each contact one card, the

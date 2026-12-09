@@ -1,0 +1,2 @@
+# Coding-job placement: every coding request is placed before any wake, on this Host's machine or a paired desktop, from the person's setting (auto / vm / desktop), the places online, a desktop's room and where the project's code lives; a pinned place that cannot take it is refused by its reason; a no-room answer moves the job once; a desktop placement is refused while no lane starts runs there. fan_out and the single-build lane, with fakes.
+test_coding_job_placement.py

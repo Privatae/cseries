@@ -268,7 +268,7 @@ fo = SRC.index("async def fan_out(req: FanOutReq)")
 body = SRC[fo:]
 i_cap = body.index("capacity = await _fanout_capacity(target, _runs_per)")
 i_sid = body.index("session_id = uuid.uuid4().hex")
-i_refuse = body.index("raise HTTPException(409, _capacity_message(capacity, target))")
+i_refuse = body.index("msg = _capacity_message(capacity, target)\n")
 i_apply = body.index("_apply_capacity(session_dir, variants, capacity)")
 i_task = body.index("asyncio.create_task(_run_fan_out_background(")
 check("the pre-check runs before a session exists", i_cap < i_sid)

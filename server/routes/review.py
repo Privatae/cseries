@@ -411,6 +411,12 @@ def _is_credential_error(err: Optional[str]) -> bool:
 class FanOutReq(BaseModel):
     prompt: str
     project_dir: Optional[str] = None
+    # Where this request's runs go, for this request only: "auto" (the
+    # person's setting decides), "vm" (this Host's machine) or "desktop" (a
+    # paired desktop). None = the setting. It chooses only while the stored
+    # setting is auto: a person's pin wins, and a different place here is
+    # ignored, not refused (applications/coding_placement.place).
+    place: Optional[str] = None
     # The engines this task runs on AT ONCE — REQUIRED in effect: a call that
     # names none is refused (409). There is no stored selection to
     # fall back on and "every connected engine" is never assumed; the ladder's
@@ -1208,6 +1214,20 @@ def _diff_was_cut(text: str) -> bool:
     tail = text[-400:]
     return ("\n[diff cut at " in tail or "\n[diff incomplete: " in tail
             or "more bytes not kept by the Host]" in tail)
+
+
+async def _place_coding_job(project_id: Optional[int] = None,
+                            pinned: Optional[str] = None):
+    """Where a coding request runs (applications/coding_placement.place):
+    this Host's machine or a paired desktop, from the person's setting (or
+    `pinned`), the places online, and where the project's code lives. Every
+    lane that starts coding runs asks this once, before any wake. The runs
+    themselves start through _bridge(), this Host's machine; a placement on
+    a desktop is never returned while the Host cannot start a run there
+    (coding_placement.desktop_start_refusal)."""
+    from server.applications import coding_placement
+    return await coding_placement.place(brain_service.get_pool(), brain_service._entity_id,
+                                        project_id=project_id, pinned=pinned)
 
 
 def _bridge():
@@ -6481,6 +6501,16 @@ async def run_single_harness_build(
         return {"ok": False, "harness": harness, "error": _why or "no coding harness available",
                 "changed_files": [], "compute_s": None}
     harness = _h
+    # Where this build runs (applications/coding_placement), before any wake:
+    # a place the person pinned that cannot take it is refused by its reason.
+    from server.applications.coding_placement import refusal_here as _refusal_here
+    _placement = await _place_coding_job(project_id)
+    _not_here = _refusal_here(_placement)
+    if _not_here:
+        await _act(f"no build ran: {_not_here}")
+        return {"ok": False, "harness": harness, "error": _not_here,
+                "placement": _placement.describe(), "changed_files": [], "compute_s": None}
+    await _act(_placement.why)
     if model is None and _rung_model:
         model = _rung_model   # the ladder rung's model rides with its harness
     # The saved per-harness overrides (Orchestrator → Coding). Model and EFFORT
@@ -8620,6 +8650,12 @@ async def fan_out(req: FanOutReq) -> dict:
             raise HTTPException(400, f"samples must be integers in 1..16: {bad}")
     if req.vcpus is not None and not (isinstance(req.vcpus, int) and 1 <= req.vcpus <= 8):
         raise HTTPException(400, "vcpus must be an integer in 1..8")
+    # A request's own place is checked with the rest of its input, before the
+    # credential refresh and the reconnect alerts below act on it.
+    if req.place is not None:
+        from server.applications.coding_placement import SETTINGS as _PLACES
+        if str(req.place).strip().lower() not in _PLACES:
+            raise HTTPException(400, f"place must be one of {', '.join(_PLACES)}")
 
     # Pre-dispatch validity: don't fire-and-forget into a harness whose credential
     # is missing or expired. Skip it, push a 'reconnect X' inbox alert, and report
@@ -8689,11 +8725,30 @@ async def fan_out(req: FanOutReq) -> dict:
     else:
         for _h in target:
             _runs_per[_h] = max(1, int((req.samples or {}).get(_h, 1)))
+    # WHERE these runs go (applications/coding_placement): this Host's
+    # machine or a paired desktop, weighed now, before the capacity pre-check
+    # asks the chosen place for room. A place the person pinned that cannot
+    # take the runs is refused here, by its reason, never swapped.
+    from server.applications.coding_placement import refusal_here as _refusal_here
+    placement = await _place_coding_job(req.project_id, req.place)
+    if _refusal_here(placement):
+        raise HTTPException(409, _refusal_here(placement))
     capacity = await _fanout_capacity(target, _runs_per)
     capacity_message: Optional[str] = None
     if capacity is not None and capacity["refused"]:
         if not capacity["fits"]:
-            raise HTTPException(409, _capacity_message(capacity, target))
+            # No room on this Host's machine for any of them: the other place,
+            # when the placement has one, takes the job instead.
+            from server.applications.coding_placement import after_no_room
+            moved = after_no_room(placement)
+            if moved is None:
+                msg = _capacity_message(capacity, target)
+                if placement.desktop_note:
+                    msg += f" No desktop could take them instead: {placement.desktop_note}."
+                raise HTTPException(409, msg)
+            if _refusal_here(moved):
+                raise HTTPException(409, _refusal_here(moved))
+            placement = moved
         capacity_message = _capacity_message(capacity, target, waves=True)
 
     # A ticket's project holds no code until something reads it in (its mount
@@ -8929,6 +8984,8 @@ async def fan_out(req: FanOutReq) -> dict:
         # when the pre-check had no usable answer and the wakes ran ungated.
         "capacity": ({**capacity, "message": capacity_message}
                      if capacity is not None else None),
+        # Where the runs go and why (applications/coding_placement).
+        "placement": placement.describe(),
     }
     (session_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
@@ -9078,6 +9135,8 @@ async def fan_out(req: FanOutReq) -> dict:
                               for r in ((capacity or {}).get("refused") or [])],
         "refused_over_plan": [],
         "capacity_message": capacity_message,
+        # Where the runs go and why, in one sentence (`why`).
+        "placement": placement.describe(),
         "started_at": started_at,
         "poll_url": f"/api/review/sessions/{session_id}",
     }

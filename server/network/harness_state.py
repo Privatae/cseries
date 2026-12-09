@@ -441,6 +441,24 @@ async def set_default_coding_harness(harness: Optional[str]) -> bool:
     return await _write_key(_DEFAULT_ENGINE_KEY, h or None)
 
 
+# Where coding runs go (Orchestrator -> Coding Engines): "auto", "vm" (this
+# Host's machine only) or "desktop" (a paired desktop only). Absent = auto.
+# What each means, and the decision itself: applications/coding_placement.
+_CODING_PLACE_KEY = "coding_place"
+
+
+async def coding_place() -> Optional[str]:
+    """The stored setting as written, or None when none is set."""
+    v = str((await _read_params()).get(_CODING_PLACE_KEY) or "").strip()
+    return v or None
+
+
+async def set_coding_place(place: Optional[str]) -> bool:
+    """Store (or clear, place=None) the setting. Storage only: the write
+    route checks the value against coding_placement.SETTINGS."""
+    return await _write_key(_CODING_PLACE_KEY, (place or "").strip() or None)
+
+
 # ── the vendor CLI's own model catalog, per harness ─────────────────
 # Some harnesses can only answer "what models can you run" from INSIDE the pod,
 # with the user's own account: `cursor-agent --list-models` builds a backend

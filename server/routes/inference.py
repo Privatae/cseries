@@ -129,6 +129,13 @@ class SetCodingDefault(BaseModel):
     harness: str | None = None
 
 
+class SetCodingPlace(BaseModel):
+    # Orchestrator → Coding Engines → where coding runs go: "auto", "vm"
+    # (this Host's machine only) or "desktop" (a paired desktop only).
+    # null = clear, which reads as auto (applications/coding_placement).
+    place: str | None = None
+
+
 # Model catalog cache. The catalog rarely changes but building it does blocking
 # network I/O (Ollama + OpenRouter), so we (a) build it OFF the event loop via
 # asyncio.to_thread and (b) cache the result. Without this, one slow/hanging
@@ -2563,6 +2570,9 @@ async def get_current_routing():
     # engine. Null = no tick.
     _d = str(params.get("default_coding_harness") or "").strip()
     base["default_coding_harness"] = _d if _d in HARNESS_APP_IDS else None
+    # Where coding runs go (PUT /coding-place); absent or unknown reads auto.
+    from server.applications.coding_placement import normalize_setting
+    base["coding_place"] = normalize_setting(params.get("coding_place"))
     base["harness_options"] = await _installed_harness_options()
     base["favorites_by_provider"] = _favorites_by_provider(
         _favorites_from_params(params))
@@ -4813,6 +4823,26 @@ async def set_coding_default(body: SetCodingDefault):
         "behavioral_params.default_coding_harness", h,
     ))
     return {"set": True, "default_coding_harness": h}
+
+
+@router.put("/coding-place", dependencies=[Depends(requires_permission("write:inference_routing"))])
+async def set_coding_place(body: SetCodingPlace):
+    """Where coding runs go (Orchestrator → Coding Engines): "auto" lets the
+    Host weigh each request, "vm" keeps them on this Host's machine, "desktop"
+    sends them to a paired desktop only. null clears it (auto). A request's
+    own place (fan_out's `place`) chooses only while this is auto; a pin here
+    wins over it."""
+    from server.applications.coding_placement import SETTINGS
+    from server.network.harness_state import set_coding_place as _store
+    v = (body.place or "").strip().lower() or None
+    if v is not None and v not in SETTINGS:
+        raise HTTPException(400, f"place must be one of {', '.join(SETTINGS)} (or null)")
+    if not await _store(v):
+        raise HTTPException(503, "could not store where coding runs go")
+    asyncio.create_task(_report_config_change_to_central(
+        "behavioral_params.coding_place", v,
+    ))
+    return {"set": True, "coding_place": v or "auto"}
 
 
 # ── Voice ─────────────────────────────────────────────────────────────────

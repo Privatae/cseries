@@ -64,6 +64,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 import types
 
 ROOT = pathlib.Path(os.environ.get("APP_ROOT") or pathlib.Path(__file__).resolve().parents[1])
@@ -106,6 +107,15 @@ except ImportError:          # main: nothing holds the words
 S.HOLD_S = 0.3
 E = 9003
 FAILED = 0
+# Every wait in this gate is for an event (words held and listed, a turn ended,
+# a task settled) and ends when that event happens, never after a set time: a
+# fixed few seconds ran out on a runner busy with other gates, the process "ended"
+# before its words were written down, and the restart checks found nothing. This
+# is the backstop for an event that never comes: far above what a busy runner
+# needs (the gate takes about 40 s alone and over 100 s on one), and short of
+# hang_watch's stop. A wait that reaches it says what it waited on and goes on,
+# so the check that needed the event fails with its details.
+EVENT_DEADLINE_S = 90.0
 # The room the words are typed into: a Circles topic. There is no original
 # conversation, so every room names a thread.
 ROOM_THREAD = "5d0e3a51-1c1b-4c4f-9a6e-2b7f3c9e1a10"
@@ -296,18 +306,54 @@ async def held_list(thread=ROOM_THREAD, route="circles"):
 
 
 async def settle_tasks():
-    for _ in range(3):
+    """Until the tasks the words' delivery spawned (the rows' settling, the
+    registry's row writes) are done, and the ones they spawned in turn."""
+    end = time.monotonic() + EVENT_DEADLINE_S
+    rounds = 0
+    while True:
         pend = list(getattr(PW, "_settling", set()) if PW else set()) + list(TR._PENDING_ROW_WRITES)
         if pend:
-            await asyncio.gather(*pend, return_exceptions=True)
+            left = end - time.monotonic()
+            _, undone = await asyncio.wait(pend, timeout=max(left, 0))
+            for t in pend:
+                if t.done() and not t.cancelled():
+                    t.exception()       # read, so a failed one is the check's to show
+            if undone:
+                print(f"   STALL: {len(undone)} settling task(s) not done in {EVENT_DEADLINE_S:.0f} s")
+                return
         await asyncio.sleep(0.05)
+        rounds += 1
+        if rounds >= 3 and not pend:
+            return
 
 
 async def wait_turns(reg):
-    for _ in range(100):
-        if all(r.done.is_set() for r in list(reg._by_id.values())):
+    """Until every turn the registry holds has ended (a turn that ends starts
+    the next one of its thread, which is then waited for too)."""
+    end = time.monotonic() + EVENT_DEADLINE_S
+    while True:
+        running = [r for r in list(reg._by_id.values()) if not r.done.is_set()]
+        if not running:
             return
-        await asyncio.sleep(0.05)
+        left = end - time.monotonic()
+        _, undone = await asyncio.wait([asyncio.ensure_future(r.done.wait()) for r in running],
+                                       timeout=max(left, 0))
+        for t in undone:
+            t.cancel()
+        if undone:
+            print(f"   STALL: {len(undone)} turn(s) not ended in {EVENT_DEADLINE_S:.0f} s")
+            return
+
+
+async def until(cond, what, deadline_s=EVENT_DEADLINE_S):
+    """Until cond() is true; True, or False after deadline_s (said, not sat through)."""
+    end = time.monotonic() + deadline_s
+    while not cond():
+        if time.monotonic() > end:
+            print(f"   STALL: {what} not seen in {deadline_s:.0f} s")
+            return False
+        await asyncio.sleep(0.01)
+    return True
 
 
 async def drain_stream(agen) -> list[str]:
@@ -337,6 +383,7 @@ async def scenario(pool, when, route="circles", pii=False, resend=None):
     ran: list[dict] = []
     out: dict = {"ran": ran}
     gate = asyncio.Event()
+    typed = asyncio.Event()     # the words are typed, held and listed (type_words is done)
     words = ("Ticket #77 — I chose “Window”." if route == "ticket"
              else "Also book the window seat.")
     cid = None if route == "ticket" else "n-1760180000000-7"
@@ -361,7 +408,9 @@ async def scenario(pool, when, route="circles", pii=False, resend=None):
     rec, _ = reg.start_or_attach(thread_key=tk, entity_id=E, app_id="circles",
                                  message="Plan the trip.", make_inner=first_inner,
                                  make_followup=make_next, room=room)
-    await asyncio.sleep(0.05)
+    # The registry has the running turn's session (its first frame seen), the
+    # one the words are typed into.
+    await until(lambda: rec.session_id == "pw-sess-1", "the running turn's session frame")
     saved = (CR._audit, CR._entity_id, BS.get_pool)
 
     async def no_audit(**kw):
@@ -397,8 +446,11 @@ async def scenario(pool, when, route="circles", pii=False, resend=None):
                     "window", "", "user")
         except Exception as e:  # noqa: BLE001
             out["nudge"] = {"error": repr(e)}
-        out["rows_at_receipt"] = await rows(pool)
-        out["listed_while_held"] = await held_list(route="workbench" if route == "workbench" else "circles")
+        try:
+            out["rows_at_receipt"] = await rows(pool)
+            out["listed_while_held"] = await held_list(route="workbench" if route == "workbench" else "circles")
+        finally:
+            typed.set()
     try:
         if when == "read":
             async def first(_h):
@@ -412,12 +464,18 @@ async def scenario(pool, when, route="circles", pii=False, resend=None):
             h.script = [{"content": "", "tool_calls": [_tc("noop_probe", 1)]}, failing,
                         {"content": "Window seat booked."}, {"content": "Window seat booked."}]
         if when == "restart":
-            # The process ends while the turn runs: nothing of it finishes.
+            # The process ends while the turn runs: nothing of it finishes. It
+            # ends once the words are typed, held and listed (or the turn has
+            # ended without them: its checks then fail with what is missing),
+            # however long the database takes to write them down.
             task = asyncio.ensure_future(h.turn("Plan the trip."))
-            for _ in range(200):
-                if "listed_while_held" in out:
-                    break
-                await asyncio.sleep(0.02)
+            typed_wait = asyncio.ensure_future(typed.wait())
+            await asyncio.wait({task, typed_wait}, timeout=EVENT_DEADLINE_S,
+                               return_when=asyncio.FIRST_COMPLETED)
+            typed_wait.cancel()
+            if not typed.is_set():
+                print("   STALL: the turn ended before the words were held and listed" if task.done()
+                      else f"   STALL: the words were not held and listed in {EVENT_DEADLINE_S:.0f} s")
             task.cancel()
             with contextlib.suppress(BaseException):
                 await task
@@ -461,7 +519,7 @@ async def scenario(pool, when, route="circles", pii=False, resend=None):
         else:
             await h.turn("Plan the trip.")
             gate.set()
-            await asyncio.wait_for(rec.done.wait(), 5)
+            await asyncio.wait_for(rec.done.wait(), EVENT_DEADLINE_S)
             await wait_turns(reg)
             await settle_tasks()
             # Then the process ends, and the next one's boot pass runs.

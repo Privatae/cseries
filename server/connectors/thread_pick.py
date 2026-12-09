@@ -853,20 +853,23 @@ async def page_scores(pool, entity_id: int, message: str,
     """Every Workbench page the search finds for `message`, as
     ("project:<id>", score), best first: the best of its turn rows among the
     hits, scored as topic_scores scores a topic (a lexical hit 1.0, else its
-    cosine). `pages`: only these project ids (the Index's own list). A search
-    that cannot run finds nothing."""
+    cosine). `pages`: only these project ids (the Index's own list), and the
+    search reads only their turn rows (recall_memories page_ids), so its cost
+    follows the list, never the Host's whole memory. A search that cannot run
+    finds nothing."""
     from mastercode.memory_retrieval import recall_memories
 
     text = str(message or "").strip()
-    if not text:
+    allowed = {int(p) for p in pages} if pages is not None else None
+    if not text or allowed == set():
         return []
     try:
         out = await recall_memories(pool, entity_id, text[:INDEX_PICK_MESSAGE_CHARS],
-                                    limit=60, memory_types=["turn"])
+                                    limit=60, memory_types=["turn"],
+                                    page_ids=sorted(allowed) if allowed is not None else None)
     except Exception as e:  # noqa: BLE001 — no evidence, no join
         log.info("page search unavailable (entity %s): %s", entity_id, e)
         return []
-    allowed = {int(p) for p in pages} if pages is not None else None
     best: dict[str, float] = {}
     for h in out.get("hits") or []:
         pid = h.get("project_id")

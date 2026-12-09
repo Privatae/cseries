@@ -35,7 +35,14 @@ scripts/test_project_list_speed_pg.py seeds (300 projects, 75,000 project turn r
   K. the placement's cost does not grow with the pages: on a Host of 50 pages and
      on one of 300, it scores at most INDEX_PICK_K + 1 pages, and the pages handed to
      the turn (the frame's block, chars/4) stay within CHOICE_BUDGET_TOKENS and its
-     instruction; the send's wall clock is printed and held to a backstop.
+     instruction; the send's wall clock is printed and held to a backstop. And its
+     search reads the listed pages' rows, never the rest of the Host (recall_memories
+     page_ids): on two Hosts whose twelve listed pages hold the same rows, one with 288
+     pages more whose newer rows say the message's words, the twelve score the same
+     on both and as the whole-memory search scored them on the small one; the search
+     reads at most the twelve's rows (custom and generic plans, through PREPARE); and
+     the larger Host's scoring costs under 3x the smaller's (fastest of five, a ratio,
+     never a wall-clock ceiling). Run last: those rows would change later plans.
   X. a page the search ranks below the first INDEX_PICK_K is not scored or offered:
      a match there joins nothing, and the message goes to the open page.
   D. secrets: a pasted key is cut (brain/mastercode/secret_shapes, as the turn cuts
@@ -1560,6 +1567,174 @@ async def h_post_routes(P, W, pool):
         await pool.execute("UPDATE projects SET search_embedding = NULL, search_embedding_model = NULL")
 
 
+# ── K: the placement's search follows the listed pages ─────────────────────
+# Two Hosts whose listed pages are the same twelve pages holding the same rows;
+# the larger one has 288 pages more, each holding the message's words in a
+# newer row. The scoring of the twelve (thread_pick.page_scores) must not
+# depend on the rest: the same scores, the same rows read, about the same time.
+K_ROWS = 200          # turn rows a page holds
+K_OTHERS = 288        # the larger Host's pages besides the twelve
+K_SAID = "We should update the project plan before Friday."
+K_MSGS = (KMSG, "the project plan", "quokka zebra")
+
+
+class _Recorder:
+    """A pool that records the statements it is asked to fetch."""
+
+    def __init__(self, pool):
+        self.pool, self.sql = pool, []
+
+    async def fetch(self, sql, *a):
+        self.sql.append((sql, a))
+        return await self.pool.fetch(sql, *a)
+
+    def __getattr__(self, name):
+        return getattr(self.pool, name)
+
+
+async def prepared_plan(pool, sql, args, *, generic):
+    """EXPLAIN ANALYZE of `sql` run as a prepared statement under a forced
+    custom or generic plan. (EXPLAIN over bound parameters plans with their
+    values, so only a PREPARE shows the generic plan a cached statement gets.)"""
+    async with pool.acquire() as c:
+        lits = []
+        for x in args:
+            if isinstance(x, (list, tuple)):
+                x = "{" + ",".join(str(v) for v in x) + "}"
+            lits.append(await c.fetchval("SELECT quote_literal($1::text)", str(x)))
+        await c.execute("PREPARE k_follows AS " + sql)
+        try:
+            await c.execute("SET plan_cache_mode = " + ("force_generic_plan" if generic else "force_custom_plan"))
+            raw = await c.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE k_follows(" + ",".join(lits) + ")")
+        finally:
+            await c.execute("RESET plan_cache_mode")
+            await c.execute("DEALLOCATE k_follows")
+    j = json.loads(raw) if isinstance(raw, str) else raw
+    return walk(j[0]["Plan"])
+
+
+def rows_read(nodes) -> int:
+    """Rows the plan's scans of entity_memory read: kept and filtered out."""
+    return sum(round(((n[4] or 0) + (n[6] or 0)) * (n[5] or 1)) for n in nodes if n[1] == "entity_memory")
+
+
+async def k_host(pool, eid, others: int) -> list[int]:
+    """A Host of 12 listed pages (K_ROWS rows each; every third page says
+    K_SAID three times) and `others` more pages, each saying K_SAID once in a
+    row written after every listed page's. Returns the twelve page ids."""
+    await pool.execute("INSERT INTO entity_registry (id, display_name) VALUES ($1, 'k host')"
+                       " ON CONFLICT (id) DO NOTHING", eid)
+
+    async def pages_of(n, offset):
+        return [await pool.fetchval(
+            "INSERT INTO projects (entity_id, name, description, status, kind, config, created_at, updated_at)"
+            " VALUES ($1, $2, '', 'active', 'project', '{}'::jsonb, now(), now()) RETURNING id",
+            eid, f"K page {offset + i}") for i in range(n)]
+
+    async def rows(pids, said_every, said_n):
+        await pool.execute(
+            "INSERT INTO entity_memory (entity_id, content, memory_type, importance, status, project_id, metadata,"
+            "                           created_at)"
+            " SELECT $1, CASE WHEN p.i % $3 = 0 AND g <= $4 THEN $5"
+            "                 ELSE 'notes on the quokka sheet, row ' || g END,"
+            "        'turn', 0.5, 'active', p.pid,"
+            "        jsonb_build_object('source_kind', 'chat_turn', 'role', 'user',"
+            "                           'source_context', jsonb_build_object('kind', 'project', 'ref', p.pid::text)),"
+            "        now() - make_interval(mins => g)"
+            "   FROM unnest($2::int[]) WITH ORDINALITY p(pid, i), generate_series(1, $6) g",
+            eid, pids, said_every, said_n, K_SAID, K_ROWS)
+    listed_ids = await pages_of(K, 0)
+    await rows(listed_ids, 3, 3)
+    if others:
+        await rows(await pages_of(others, K), 1, 1)
+    return listed_ids
+
+
+async def old_page_scores(pool, eid, message, pages):
+    """The scoring before the search was narrowed to the listed pages: the
+    Host's whole memory searched, the listed pages kept afterwards."""
+    from mastercode.memory_retrieval import recall_memories
+    import server.connectors.thread_pick as tp_
+    out = await recall_memories(pool, eid, message[:tp_.INDEX_PICK_MESSAGE_CHARS], limit=60, memory_types=["turn"])
+    allowed, best = {int(p) for p in pages}, {}
+    for h in out.get("hits") or []:
+        pid = h.get("project_id")
+        if pid is None or int(pid) not in allowed:
+            continue
+        if tp_._md(h.get("metadata")).get("source_kind") in (tp_.INDEX_PICK_MARKER_KIND, tp_.PICK_MARKER_KIND,
+                                                              "thread_marker"):
+            continue
+        best[f"project:{int(pid)}"] = max(best.get(f"project:{int(pid)}", 0.0), tp_._hit_strength(h))
+    return sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+async def k_follows_pages(tp, pool):
+    """Runs LAST in the gate: its 60,000 rows of other entities change the
+    planner's estimates for the seed Host (an entity_id index joins the
+    request-id lookup R checks), and they cannot be deleted cheaply
+    (entity_memory's correction_of/corrected_by keys have no index, so each
+    deleted row scans the table)."""
+    print("-- K: the placement's search reads the listed pages, never the rest of the Host")
+    await _k_follows_pages(tp, pool, {"small": (9011, 0), "large": (9012, K_OTHERS)})
+
+
+async def _k_follows_pages(tp, pool, hosts):
+    real = REAL_SCORES.get("page_scores") or tp.page_scores
+    listed = {name: await k_host(pool, eid, n) for name, (eid, n) in hosts.items()}
+    await pool.execute("ANALYZE entity_memory")
+    listed_rows = K * K_ROWS
+
+    def by_slot(name, scores):
+        slot = {f"project:{pid}": i for i, pid in enumerate(listed[name])}
+        return [(slot.get(k), s) for k, s in scores]
+
+    for msg in K_MSGS:
+        new = {name: by_slot(name, await real(pool, hosts[name][0], msg, listed[name])) for name in hosts}
+        old = {name: by_slot(name, await old_page_scores(pool, hosts[name][0], msg, listed[name])) for name in hosts}
+        check(f"K {msg!r}: the listed pages score as the whole-memory search scored them on the small Host",
+              new["small"] == old["small"], (new["small"], old["small"]))
+        check(f"K {msg!r}: the listed pages score the same on the large Host as on the small one "
+              f"({len(new['large'])} scored; the whole-memory search scored {len(old['large'])} there)",
+              new["large"] == new["small"] and set(old["large"]) <= set(new["large"]), (new, old))
+
+    # The rows the search reads, custom and generic plans: the listed pages' own.
+    import mastercode.memory_retrieval as MR
+    read = {}
+    for name, (eid, _n) in hosts.items():
+        rec = _Recorder(pool)
+        try:
+            await MR.recall_memories(rec, eid, KMSG, limit=60, memory_types=["turn"], page_ids=listed[name])
+        except TypeError as e:      # a tree whose recall cannot be narrowed to pages
+            print(f"   recall_memories takes no page_ids: {e}")
+            break
+        stmts = [(s, a) for s, a in rec.sql if "FROM entity_memory" in s]
+        for generic in (False, True):
+            nodes = []
+            for s, a in stmts:
+                nodes += await prepared_plan(pool, s, a, generic=generic)
+            read[(name, "generic" if generic else "custom")] = rows_read(nodes)
+    check(f"K the search reads at most the listed pages' {listed_rows:,} rows, on either Host, custom and "
+          f"generic plans: {read}",
+          bool(read) and all(0 < v <= listed_rows for v in read.values()), read)
+
+    # The time: the fastest of five on each Host, held as a ratio (the larger
+    # Host's 57,600 more rows must not show), never as a wall-clock ceiling.
+    # The two Hosts' runs alternate, so a burst of load on the box lands on
+    # both sides of the ratio rather than on one Host's whole batch.
+    samples = {name: [] for name in hosts}
+    for _ in range(5):
+        for name, (eid, _n) in hosts.items():
+            t0 = time.perf_counter()
+            await real(pool, eid, KMSG, listed[name])
+            samples[name].append((time.perf_counter() - t0) * 1000)
+    times = {name: min(v) for name, v in samples.items()}
+    ratio = times["large"] / max(times["small"], 0.001)
+    print(f"   page_scores: small Host {times['small']:.1f} ms, large Host {times['large']:.1f} ms "
+          f"(fastest of 5), ratio {ratio:.2f}")
+    check(f"K the large Host's scoring costs under 3x the small one's (the Host grew 25x): {ratio:.2f}",
+          ratio < 3.0, times)
+
+
 async def run(dsn):
     from server import brain_service as bs
     import server.routes.projects as P
@@ -2205,6 +2380,9 @@ async def run(dsn):
         # ── H: the searches over HTTP, their words in a POST body ───────────
         print("-- H: the Index's and the Start dialog's searches take their words in a POST body")
         await h_post_routes(P, W, pool)
+
+        # ── K: the placement's search follows the listed pages (last: see there)
+        await k_follows_pages(tp, pool)
     finally:
         bs._pool, bs._entity_id, bs._send_message_inner, P.ensure_project_dir, P.ensure_project_repo = saved
         if REAL_SCORES.get("page_scores") is not None:

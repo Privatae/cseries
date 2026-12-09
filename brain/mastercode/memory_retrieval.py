@@ -289,10 +289,19 @@ def _canonical_where(entity_id: int, *, memory_types=None,
                      include_superseded: bool = False,
                      audience=None, project_ids=None,
                      turn_scope=None, scope_everywhere_types=None,
-                     exclude_rules: bool = False) -> tuple[str, list]:
+                     exclude_rules: bool = False, page_ids=None) -> tuple[str, list]:
     """The ONE filter truth: entity + live-status + bitemporal window
     (+ optional type filter + audience scope + project scope + turn scope).
     Returns (where_sql, params) with placeholders starting at $1.
+
+    page_ids (thread_pick.page_scores, the Index's placement): only the
+    turn rows of these Workbench pages, by their `project_id` column alone
+    (narrower than project_ids, which also reads rows ABOUT a project and
+    global ones). `memory_type = 'turn'` is written out, not bound, so the
+    partial index idx_entity_memory_project_turns (migrations/v216) serves
+    the generic plan too: the planner cannot prove a partial index's
+    predicate from a bound type list. The search then reads those pages'
+    rows, never the Host's whole memory. None = no clause.
 
     exclude_rules: leave out every rule (memory_engine
     rule_row_sql, both shapes). The pre-fire passes it: rules ride in "Things
@@ -323,6 +332,9 @@ def _canonical_where(entity_id: int, *, memory_types=None,
     if project_ids is not None:
         params.append([int(p) for p in project_ids])
         clauses.append(project_rows_sql(len(params)))
+    if page_ids is not None:
+        params.append([int(p) for p in page_ids])
+        clauses.append(f"memory_type = 'turn' AND project_id = ANY(${len(params)}::int[])")
     if turn_scope is not None:
         ors = [scope_global_sql()]
         for sc in (turn_scope if isinstance(turn_scope, (list, tuple)) else [turn_scope]):
@@ -494,13 +506,20 @@ async def _vector_arm(pool, entity_id, query, *, where_sql, params,
 # stems with the configuration search_tsv is built with, and never fails on
 # the person's punctuation. A message of stopwords alone is an empty query,
 # which matches nothing.
+#
+# Each of these query expressions is a scalar subquery, (SELECT ...), so
+# Postgres evaluates it ONCE per statement (an InitPlan). Written bare, a
+# generic plan (asyncpg caches the statement; from the sixth run Postgres may
+# keep a generic plan) parses the message again for every row it filters, and
+# again inside the per-row alias probe: measured on a Host of 100,000 turn
+# rows, the arm's statement went from ~185 ms to 445-660 ms at the switch.
 def _any_words_sql(qp: int) -> str:
-    return (f"websearch_to_tsquery('english', regexp_replace(btrim(regexp_replace("
-            f"${qp}, '[^[:alnum:]]+', ' ', 'g')), ' ', ' or ', 'g'))")
+    return (f"(SELECT websearch_to_tsquery('english', regexp_replace(btrim(regexp_replace("
+            f"${qp}, '[^[:alnum:]]+', ' ', 'g')), ' ', ' or ', 'g')))")
 
 
 def _lexemes_sql(qp: int) -> str:
-    return f"tsvector_to_array(to_tsvector('english', ${qp}))"
+    return f"(SELECT tsvector_to_array(to_tsvector('english', ${qp})))"
 
 
 # A row whose slot topic (memory_slots) shares a word with the message
@@ -538,7 +557,7 @@ async def _lexical_arm(pool, entity_id, query, *, where_sql, params,
                     f" WHERE x = ANY(tsvector_to_array(search_tsv)))"
                     f" >= LEAST(2, cardinality({_lexemes_sql(qp)})))")
     else:
-        q_expr = f"plainto_tsquery('english', ${qp})"
+        q_expr = f"(SELECT plainto_tsquery('english', ${qp}))"
         words_ok = "search_tsv @@ qq.q"
     topic_hit = (f"(entity_memory.slot_topic IS NOT NULL AND {_TOPIC_TSV} @@ "
                  f"{_any_words_sql(qp)})")
@@ -649,10 +668,13 @@ async def recall_memories(pool, entity_id: int, query: str, *, limit: int = 15,
                           audience=None, project_ids=None,
                           turn_scope=None, scope_everywhere_types=None,
                           exclude_rules: bool = False, skip_words=None,
-                          any_words: bool = False) -> dict:
+                          any_words: bool = False, page_ids=None) -> dict:
     """Hybrid recall over entity_memory — THE entry point for every lane.
     `any_words`: the lexical arm's matching (_lexical_arm); the per-turn
     pre-fire passes True.
+    `page_ids`: only these Workbench pages' turn rows (see _canonical_where);
+    the Index's placement passes its listed pages so the search's cost follows
+    them, not the Host's whole memory. None (every other caller): no clause.
     `exclude_rules`: see _canonical_where (the pre-fire's; False finds rules).
     `skip_words` (the pre-fire's): same_words_key keys already in the turn —
     the words of the rules its taught block carries. A hit in those words,
@@ -693,7 +715,8 @@ async def recall_memories(pool, entity_id: int, query: str, *, limit: int = 15,
         entity_id, memory_types=memory_types,
         include_superseded=include_superseded, audience=audience,
         project_ids=project_ids, turn_scope=turn_scope,
-        scope_everywhere_types=scope_everywhere_types, exclude_rules=exclude_rules)
+        scope_everywhere_types=scope_everywhere_types, exclude_rules=exclude_rules,
+        page_ids=page_ids)
     candidates = max(limit, 30)
 
     # One embedding per turn.

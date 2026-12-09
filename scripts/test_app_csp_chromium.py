@@ -98,7 +98,9 @@ _SINK_HITS: list[str] = []
 _PROVENANCE: dict[str, str] = {}
 _POD: dict[str, int] = {}
 
-# The desktop's frame sandbox (dashboard/base/js/app-runner.js).
+# The desktop's frame sandbox for a first-party app (dashboard/base/js/
+# app-runner.js frameSandbox). A store app's has no popups, which only takes
+# more away: the CSP wall is measured here without that help.
 _SANDBOX = ("allow-scripts allow-same-origin allow-forms allow-downloads allow-modals "
             "allow-popups allow-popups-to-escape-sandbox")
 

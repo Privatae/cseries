@@ -1,0 +1,13 @@
+# A store (community) app opens no window (decision 2026-12-09). With popups
+# allowed, a framed store app ran window.open('') and wrote speculation rules
+# into the blank window, or opened a blob: page holding them, and Chromium
+# prefetched and prerendered an undeclared host; the frame-only refusal in
+# proxy.serve_app can't reach either page. The desktop now gives a store app's
+# frame no allow-popups (app-runner.js frameSandbox) and the frame bootstrap
+# reports a refused window so the person sees why. The REAL app-runner.js in a
+# loopback desktop, apps on their own origins through the real proxy.serve_app,
+# headless Chromium: the escapes open nothing and the undeclared server gets
+# nothing, one notice per window, an app the desktop is told no provenance for
+# gets the store sandbox, and first-party and Host-built popups still
+# open. Needs Playwright and Chromium, as test_app_csp_chromium.py does.
+test_store_app_no_popups_chromium.py

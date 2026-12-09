@@ -549,7 +549,8 @@ async def serve_app(app_id: str, path: str, request: Request) -> Response:
                             "a store app may not register a service worker")
 
     # A store app is FRAME-ONLY. As the top-level window (its own page opened
-    # in a popup, which the desktop's sandbox lets escape), a store app's page
+    # in a popup; the desktop now gives a store app's frame no popups, and
+    # this refusal stands behind that), a store app's page
     # can make Chromium prefetch or prerender URLs on an undeclared host with a
     # Speculation-Rules header or a <script type="speculationrules"> block, and
     # no CSP directive stops that; framed, as the desktop frames it, nothing is

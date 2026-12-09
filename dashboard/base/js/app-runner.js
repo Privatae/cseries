@@ -105,6 +105,39 @@ const AppRunner = (() => {
         'settings': { wallpaper: true, bootScreen: true, layout: true },
     });
     const FIRST_PARTY = ['native', 'standard'];
+
+    // An app window's frame sandbox. Every app gets the same base; whether it
+    // may open a new window (window.open, a target=_blank link) follows its
+    // provenance.
+    //
+    // A store (community) app may NOT. A window it opens is a top-level window
+    // on its own origin, and a <script type="speculationrules"> block written
+    // into it (window.open('') then document.write, or a blob: page holding
+    // one) makes the browser prefetch and prerender a host the app never
+    // declared. Measured in Chromium 151; no CSP directive stops it, and the
+    // kernel's frame-only refusal (proxy.serve_app) can't either, since neither
+    // page is fetched from the Host. Framed, the same rules send nothing.
+    // Dropping allow-popups-to-escape-sandbox alone did not stop it. A store
+    // app that needs a third-party sign-in connects it through the Host's own
+    // Connect instead.
+    //
+    // First-party (native, standard) and Host-built (custom) apps keep popups,
+    // and allow-popups-to-escape-sandbox with them: sign-in popups (window.open
+    // to claude.ai, auth.openai.com, ...) MUST be real top-level windows. A
+    // popup that inherits this frame's sandbox is an over-restricted context
+    // where the IdP's login refuses to run ("claude.ai is blocked / refused to
+    // connect"); the same URL pasted into a fresh tab works, which is the tell.
+    //
+    // A provenance not listed here gets a store app's sandbox: fail closed.
+    const FRAME_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-downloads allow-modals';
+    const POPUP_SANDBOX = 'allow-popups allow-popups-to-escape-sandbox';
+    const POPUP_PROVENANCES = ['native', 'standard', 'custom'];
+    function frameMayPopup(manifest) {
+        return !!manifest && POPUP_PROVENANCES.includes(manifest.provenance);
+    }
+    function frameSandbox(manifest) {
+        return frameMayPopup(manifest) ? FRAME_SANDBOX + ' ' + POPUP_SANDBOX : FRAME_SANDBOX;
+    }
     const APP_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
     const VIEW_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
     const LAYOUT_OPS = ['get', 'pin', 'unpin', 'add-desktop', 'remove-desktop', 'reset'];
@@ -112,6 +145,8 @@ const AppRunner = (() => {
     // Messages every isolated frame posts that are not asks (the session
     // keeper's check, the SDK's handshake): not worth a refusal warning.
     const QUIET_TYPES = ['cseries:session-check', 'cseries:app-ready', 'cseries:app-init-ack'];
+    // What app-frame-init.js posts when the frame's sandbox refused a window.
+    const POPUP_BLOCKED = 'cseries:popup-blocked';
 
     // Pure, and exported, so the tests run THIS code: the ask an isolated
     // app's message makes, or null when the app may not make it. `manifest` is
@@ -440,16 +475,10 @@ const AppRunner = (() => {
                 const iframe = document.createElement('iframe');
                 // What postView reads: whether this frame's document is up yet.
                 iframe.addEventListener('load', () => { iframe.dataset.loaded = '1'; });
-                // allow-popups-to-escape-sandbox: OAuth / sign-in popups (window.open
-                // to claude.ai, auth.openai.com, …) MUST be real top-level windows. A
-                // popup that inherits THIS iframe's sandbox is an over-restricted context
-                // where the IdP's login refuses to run ("claude.ai is blocked / refused
-                // to connect") — the same URL pasted into a fresh tab works, which is the
-                // tell. The flag only affects popups the app OPENS; the app's own document
-                // stays sandboxed, and a popup is a user-visible navigation, not an
-                // opener-CSP bypass. (The prior comment claimed that bypass and, on that
-                // basis, broke sign-in for every coding harness.)
-                iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox');
+                // Whether the app may open a window follows its provenance
+                // (frameSandbox): a store app may not.
+                const mayPopup = frameMayPopup(manifest);
+                iframe.setAttribute('sandbox', frameSandbox(manifest));
 
                 // App-origin isolation: an isolated app loads from its OWN
                 // origin, apps-<key>-<handle> (frameOrigin above), so the
@@ -493,8 +522,24 @@ const AppRunner = (() => {
                 // navigated to elsewhere, or any other window is refused.
                 if (isolated) {
                     const expected = frameOrigin(manifest, window.location);
+                    let popupNoticed = false;
                     askMsgHandler = (ev) => {
                         if (ev.source !== iframe.contentWindow || ev.origin !== expected) return;
+                        // A window the app tried to open and its sandbox refused
+                        // (app-frame-init.js says so). Without this the person
+                        // clicks and nothing happens. Once per window; the text
+                        // is the desktop's own, and an app that may open
+                        // windows is not answered at all.
+                        if (ev.data && ev.data.type === POPUP_BLOCKED) {
+                            if (!mayPopup && !popupNoticed) {
+                                popupNoticed = true;
+                                notify(oneLine(manifest.name || appId) + " can't open a new window",
+                                    "Apps from the store work only inside their own window. If it asked "
+                                    + "you to sign in to another service, connect that service through "
+                                    + "your Host instead.", 'info');
+                            }
+                            return;
+                        }
                         const ask = isolatedAsk(manifest, ev.data);
                         if (!ask) {
                             const t = ev.data && typeof ev.data.type === 'string' ? ev.data.type : '';

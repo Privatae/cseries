@@ -37,6 +37,15 @@
  *     prompt shows now. The desktop asks the router itself; this message
  *     claims nothing.
  *
+ *  4. A WINDOW THE APP MAY NOT OPEN. A store app's frame has no popups
+ *     (app-runner.js frameSandbox), so its window.open returns null and a
+ *     target=_blank link does nothing, with only a console line to say why.
+ *     A refused window.open, or a click on a target=_blank link, tells the
+ *     desktop ({type: 'cseries:popup-blocked'} to the parent), which shows
+ *     the person why, once per window, and ignores it from an app that may
+ *     open windows. This is only the notice: the sandbox is the wall, and
+ *     window.open still returns exactly what the browser gave.
+ *
  * Never holds a request, never gates first paint, fails quiet.
  */
 (function () {
@@ -193,6 +202,29 @@
         var d = ev.data;
         if (!ended || ev.source !== window.parent || window.parent === window) return;
         if (d && d.type === 'cseries:session' && d.state === 'ok') forced();
+    });
+
+    // 4. A window the sandbox refused.
+    function popupBlocked() {
+        try {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({ type: 'cseries:popup-blocked' }, '*');
+            }
+        } catch (e) { /* detached */ }
+    }
+    var rawOpen = window.open;
+    if (typeof rawOpen === 'function') {
+        window.open = function () {
+            var w = rawOpen.apply(window, arguments);
+            if (!w) popupBlocked();
+            return w;
+        };
+    }
+    document.addEventListener('click', function (ev) {
+        var t = ev.target;
+        if (ev.defaultPrevented || !t || typeof t.closest !== 'function') return;
+        var a = t.closest('a[href][target]');
+        if (a && String(a.getAttribute('target')).toLowerCase() === '_blank') popupBlocked();
     });
 
     fetchToken();

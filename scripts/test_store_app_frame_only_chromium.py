@@ -4,8 +4,10 @@
 A store (community) app's page, when it is the TOP-LEVEL window, can make
 Chromium prefetch or prerender URLs on an undeclared host with a
 <script type="speculationrules"> block or a Speculation-Rules header, and no
-CSP directive stops it. It reaches top level by opening its own page in a
-popup, which the desktop's sandbox (allow-popups-to-escape-sandbox) permits.
+CSP directive stops it. It reached top level by opening its own page in a
+popup, which the desktop's sandbox (allow-popups-to-escape-sandbox) permitted;
+a store app's frame now opens no window at all, and this refusal stands
+behind that.
 Framed as the desktop frames it, nothing is sent. So proxy.serve_app refuses a
 store app's files to a top-level navigation (Sec-Fetch-Dest: document) and to
 any speculative load (Sec-Purpose / Purpose prefetch or prerender).
@@ -65,8 +67,12 @@ def check(label: str, cond: bool, extra: str = "") -> None:
 STORE, OWN = "frame-probe-store", "frame-probe-own"
 _PROVENANCE = {STORE: "community", OWN: "standard"}
 _SINK_HITS: list[str] = []
+# The desktop's frame sandbox for a first-party app (dashboard/base/js/
+# app-runner.js frameSandbox). A store app's frame now opens no window at all
+# (test_store_app_no_popups_chromium.py); the popup is kept here so the
+# server's own refusal is measured without that help.
 _SANDBOX = ("allow-scripts allow-same-origin allow-forms allow-downloads allow-modals "
-            "allow-popups allow-popups-to-escape-sandbox")   # dashboard/base/js/app-runner.js
+            "allow-popups allow-popups-to-escape-sandbox")
 
 
 class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):

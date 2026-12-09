@@ -741,8 +741,14 @@ async def mark_index_ids_reattached(pool, entity_id: int, request_ids) -> None:
 # rule:
 #   - Circles' places are its topics: the feed shows topics, never a
 #     Workbench page (topic_scores reads no project's rows). A closed topic is
-#     still a place, since the feed still shows it, and a message that lands
-#     in one opens it again. A new place is an untitled topic the Host names.
+#     still a place, since the feed still shows it, and a message from the
+#     person that lands in one opens it again. A turn the Host woke for
+#     itself (no page, words not the person's) never lands in a closed
+#     topic: the person closed it to say they are done with it. The closed
+#     topic still counts when the match is judged (so its score never hands
+#     the message to an open runner-up), and land_topic refuses it
+#     (reopen=False): the message starts a new topic.
+#     A new place is an untitled topic the Host names.
 #   - The root thread is no place on any surface (_scopes, _topic_thread_sql
 #     leave it out). A Circles page in it stays there, the one exception:
 #     nothing is ever placed into it (runtime/root_turn).
@@ -1232,11 +1238,13 @@ class TopicLanding:
 
 async def land_topic(pool, entity_id: int, pick: Pick, *, current_key: Optional[str],
                      last_activity: Optional[datetime] = None,
-                     choice: Optional[list] = None, basis: str = "") -> TopicLanding:
+                     choice: Optional[list] = None, basis: str = "",
+                     reopen: bool = True) -> TopicLanding:
     """Make a topic placement real, in one transaction: a new topic is a new
     circles_threads row with the given title; a closed topic landed in is
-    opened again; a deleted one is never landed in (PickGone, nothing
-    written). The marker is written when the topic changes (`current_key`
+    opened again, or with `reopen` False (a turn the Host woke for itself)
+    never landed in (PickGone, nothing written); a deleted one is never
+    landed in (PickGone, nothing written). The marker is written when the topic changes (`current_key`
     None: the person has no topic yet, so it always is)."""
     if not pick.ok:
         raise ValueError("a failed pick lands nowhere")
@@ -1258,6 +1266,8 @@ async def land_topic(pool, entity_id: int, pick: Pick, *, current_key: Optional[
                     pick.ref, entity_id)
                 if st is None or st["builtin_type"] is not None:
                     raise PickGone(f"the picked topic is gone: {pick.kind}:{pick.ref}")
+                if st["closed_at"] is not None and not reopen:
+                    raise PickGone(f"the topic was closed by the person: {pick.kind}:{pick.ref}")
                 if st["closed_at"] is not None:
                     await conn.execute(
                         "UPDATE circles_threads SET closed_at = NULL WHERE id = $1::uuid AND entity_id = $2",

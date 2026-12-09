@@ -670,22 +670,93 @@ def _lands_in_circles(kwargs: dict) -> bool:
     return str(ic or "") in ("", "chat", "circles")
 
 
-async def _topic_for_threadless(entity_id: int, message: str) -> str | None:
-    """The topic a Circles send that names no thread goes to: the topic the
-    search clearly matches (thread_pick.clear_topic_for, the pick's own first
-    step, with no model call), else a new topic titled from the message. The
-    Circles page and the connectors pick before they send, so this is the
-    net under every other caller. None only when no thread could be read or
-    written; the turn then runs as before."""
+def _threadless_surface():
+    """Circles' topics, as a send with no page places into them: the topics
+    and their scores are Circles' own (thread_pick.CIRCLES), but a clear
+    match elsewhere joins (stays off). Circles stays because the person is
+    looking at a topic and the Host is shown the match to pick; a send that
+    names no thread has no topic on screen, so it routes by match, as a
+    messaging app's one chat does, and its turn gets the same list for the
+    Host's pick (_threadless_frame). Closed topics stay among the places
+    for every send: whether a match is clear is judged over all of them,
+    and a turn the Host woke for itself is kept out of a closed one where it
+    lands (land_topic reopen=False), so a match to it starts a new topic
+    rather than joining the open runner-up."""
+    from dataclasses import replace
+    from server.connectors import thread_pick as _tp
+    return replace(_tp.CIRCLES, name="circles-threadless", stays=False)
+
+
+def _threadless_frame(got, thread_id: str, title: str, marker: str, related) -> dict:
+    """What a threadless send's placement tells its turn, as the Circles
+    route's own placement does (routes/circles.py, its topic frame and
+    _with_choice): the topic it went to, and the topics the Host may still
+    move the exchange to in its turn (runtime/thread_choice), so a stay or a
+    join it got wrong costs the Host one pick_thread call, as on every other
+    surface. A match that settled it offers nothing to pick."""
+    from mastercode.runtime.thread_choice import frame_value
+    d = got.decision
+    out: dict = {"topic": {"title": title, "new": False, "marker": marker, "related": list(related)}}
+    if got.choice or d.basis in ("stayed", "kept"):
+        out["thread_choice"] = frame_value(
+            surface="circles", candidates=list(got.choice),
+            landed={"kind": "thread", "ref": thread_id, "title": title or "a new topic",
+                    "provisional": False, "basis": d.basis})
+    return out
+
+
+async def _topic_for_threadless(entity_id: int, message: str, *, infer: bool = True,
+                                frame_out: dict | None = None) -> str | None:
+    """The topic a Circles send that names no thread goes to, by the one rule
+    every surface uses (thread_pick.place): a topic the message clearly
+    matches joins, else it stays in the topic the person was last in
+    (thread_pick.current_topic: the topic of their newest message), else a
+    new topic titled from the message. `infer` False: the words are not the
+    person's (a woken system turn), so nothing is assumed to continue, as the
+    Circles route does for such a send, and a topic the person closed stays
+    closed: a match to it, or one closed while placing, sends the message to
+    a new topic (land_topic refuses it with reopen=False). A join writes the
+    topic's 'continuing' marker (thread_pick.land_topic, which for the
+    person's own words also opens a closed topic again). The Circles page and the connectors place before they
+    send, so this is the net under every other caller: the brain API, a
+    forwarded decision, an answer or held words whose room names no thread.
+    `frame_out`: filled with what the turn's frame carries about the
+    placement (_threadless_frame) when it went to a topic that already was
+    one; a topic made for the message offers no pick. No model call. None
+    only when no thread could be read or written; the turn then runs as
+    before."""
     from mastercode.circles_threads import home_thread
     pool = get_pool()
     try:
         from server.connectors import thread_pick as _tp
-        joined = await _tp.clear_topic_for(pool, entity_id, message)
-        if joined:
-            return joined
+        here = (await _tp.current_topic(pool, entity_id, None) if infer
+                else _tp.CurrentTopic(key=None))
+        got = await _tp.place(pool, entity_id, _threadless_surface(), message, here.key)
+        d = got.decision
+        if d.key is not None:
+            s = got.places[d.key]
+            if d.key == d.current:
+                tid, title, marker = s[1], s[2], ""
+            else:
+                landing = await _tp.land_topic(
+                    pool, entity_id, _tp.Pick(ok=True, kind="thread", ref=s[1], title=s[2]),
+                    current_key=d.current, last_activity=s[4], choice=got.choice, basis=d.basis,
+                    reopen=infer)
+                tid, title, marker = landing.thread_id, landing.title, landing.marker
+            if frame_out is not None:
+                try:
+                    frame_out.update(_threadless_frame(
+                        got, tid, title, marker, await _tp._related(pool, entity_id, got.scores, d.key)))
+                except Exception as e:  # noqa: BLE001 - the turn runs where it landed, with no pick
+                    logger.warning("placement frame for a threadless send not built (entity %s): %s",
+                                   entity_id, e)
+            return tid
     except Exception as e:  # noqa: BLE001 - a new topic below
-        logger.warning("topic search for a threadless send failed (entity %s): %s", entity_id, e)
+        from server.connectors.thread_pick import PickGone
+        if isinstance(e, PickGone):
+            logger.info("threadless send's topic is closed or gone (entity %s): %s", entity_id, e)
+        else:
+            logger.warning("topic placement for a threadless send failed (entity %s): %s", entity_id, e)
     return await home_thread(pool, entity_id, None, title=message)
 
 
@@ -727,13 +798,22 @@ async def send_message(*args, **kwargs) -> AsyncIterator[str]:
     # thread; with all metadata written correctly none is needed). A turn that would
     # land in Circles with none named
     # (the brain API, a forwarded decision, a card answered after its turn, a
-    # nudge replayed after its turn, an older client) goes through the same
-    # topic pick a Circles message does: it joins a topic it clearly continues
-    # or starts one. Nothing is written to the legacy app:circles scope.
+    # nudge replayed after its turn, an older client) is placed by the rule a
+    # Circles message is: it joins a topic it clearly matches, else stays in
+    # the topic the person was last in, else starts one. Nothing is written
+    # to the legacy app:circles scope.
     if (not kwargs.get("thread_id") and entity_id is not None and get_pool() is not None
             and _lands_in_circles(kwargs)):
+        _placed: dict = {}
         kwargs["thread_id"] = await _topic_for_threadless(
-            entity_id, kwargs.get("message", "") or (args[1] if len(args) > 1 else ""))
+            entity_id, kwargs.get("message", "") or (args[1] if len(args) > 1 else ""),
+            infer=not kwargs.get("system_turn"), frame_out=_placed)
+        # The placement rides the turn's frame as the Circles route's does
+        # (the topic, and the Host's pick), never over what the caller's own
+        # frame says about the turn.
+        if _placed and kwargs["thread_id"]:
+            _fr0 = kwargs.get("frame") if isinstance(kwargs.get("frame"), dict) else {}
+            kwargs["frame"] = {**_placed, **_fr0}
     # A thread the person DELETED runs no turn (circles_threads.delete_thread).
     # The Circles send route has already refused a person's own message to it;
     # this refuses everything else addressed to it — above all a wake-up set

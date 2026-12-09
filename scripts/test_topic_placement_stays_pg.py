@@ -40,7 +40,17 @@ nothing requires a follow-up to be three words or fewer.
      person's newest message;
   D. two sends into a topic just made for the first: the second turn's pick
      moves its own exchange and never folds away the topic holding the
-     first.
+     first;
+  T. a send that names no thread and lands in Circles (the brain API, a
+     forwarded decision, an answer or a woken turn whose room names none;
+     brain_service._topic_for_threadless) follows the same rule: a short
+     follow-up stays in the topic of the person's newest message, a clear
+     match joins (with its marker, a closed topic opened again), a woken
+     system turn assumes nothing continues and never opens a topic the
+     person closed (a match to one starts a new topic; one closed while
+     placing is refused), and with no topic at all a new
+     one is titled from the message; the turn's frame names the topic and
+     offers the Host the pick a Circles send's turn gets.
 
 Invented words only. A throwaway cseries-postgres (docker, removed
 afterwards), or TEST_PG_DSN / PEER_TEST_DSN / TEST_DSN.
@@ -390,6 +400,186 @@ async def two_sends(pool):
     check("D ...with a marker saying the exchange moved", mk == 1, mk)
 
 
+async def threadless(pool):
+    """A send that names no thread and lands in Circles (the brain API, a
+    forwarded decision, an answer or held words whose room names no thread):
+    brain_service places it by the same rule. A short follow-up stays in the
+    topic of the person's newest message; a clear match elsewhere joins it,
+    with the switch's marker; with no topic at all a new one titled from the
+    message; a woken system turn assumes nothing continues."""
+    from server import brain_service as bs
+    old_pool = bs._pool
+    bs._pool = pool
+    try:
+        await wipe(pool)
+        roof = await topic(pool, "Shed roof repair", "replace the two cracked panels on the shed roof",
+                           "Ordered the panels; they arrive Thursday.", mins=3)
+        party = await topic(pool, "Garden party", "plan the garden party for the neighbours",
+                            "Drafted a list: lanterns, a long table, lemonade.", mins=600)
+        n0 = await topics(pool)
+        for words in FOLLOW_UPS:
+            got = await bs._topic_for_threadless(E, words)
+            check(f"T no thread named: {words!r} stays in the topic of the person's newest message",
+                  got == roof, (got, roof))
+        check("T ...and none of them made a topic", await topics(pool) == n0, (await topics(pool), n0))
+
+        # The turn is told where it went and may still move it, as a Circles
+        # send's turn is (its topic frame, thread_choice): a wrong stay costs
+        # the Host one pick_thread call, never the person's conversation.
+        fo: dict = {}
+        await bs._topic_for_threadless(E, FOLLOW_UPS[0], frame_out=fo)
+        tc = fo.get("thread_choice") or {}
+        check("T ...a stay's turn names its topic and offers the Host the pick ('stayed')",
+              (fo.get("topic") or {}).get("title") == "Shed roof repair"
+              and (tc.get("landed") or {}).get("ref") == roof
+              and (tc.get("landed") or {}).get("basis") == "stayed"
+              and party in [c.get("ref") for c in tc.get("candidates") or []], fo)
+
+        await pool.execute("UPDATE circles_threads SET closed_at = now() WHERE id = $1::uuid", party)
+        fo = {}
+        got = await bs._topic_for_threadless(E, "plan the garden party for the neighbours", frame_out=fo)
+        check("T a clear match elsewhere joins it, no topic made",
+              got == party and await topics(pool) == n0, (got, party, await topics(pool), n0))
+        tc = fo.get("thread_choice") or {}
+        check("T ...its turn names the switch, and the topic it left is listed first for the pick",
+              str((fo.get("topic") or {}).get("marker") or "").startswith("continuing: Garden party")
+              and (tc.get("landed") or {}).get("basis") == "joined"
+              and [c.get("ref") for c in tc.get("candidates") or []][:1] == [roof], fo)
+        st = await pool.fetchrow(
+            "SELECT c.closed_at, (SELECT content FROM entity_memory m WHERE m.entity_id = $1"
+            "   AND m.metadata->>'source_kind' = $3 AND m.metadata->'source_context'->>'ref' = $2"
+            "   ORDER BY m.id DESC LIMIT 1) AS marker"
+            "  FROM circles_threads c WHERE c.id = $2::uuid", E, party, tp.TOPIC_MARKER_KIND)
+        check("T ...opened again, with the switch's 'continuing' marker in the feed",
+              st["closed_at"] is None and str(st["marker"] or "").startswith("continuing: Garden party"), dict(st))
+
+        got = await bs._topic_for_threadless(E, "could you have a look", infer=False)
+        check("T a send whose words are not the person's assumes nothing continues: a topic of its own",
+              got not in (roof, party) and await topics(pool) == n0 + 1, (got, await topics(pool)))
+
+        # A topic the person closed stays closed for a turn the Host woke for
+        # itself, however clearly its words match: they closed it to say
+        # they are done with it. The message starts a topic of its own, and
+        # the closed topic is not offered for the Host's pick either.
+        await pool.execute("UPDATE circles_threads SET closed_at = now() WHERE id = $1::uuid", party)
+        marks = await pool.fetchval(
+            "SELECT count(*) FROM entity_memory WHERE entity_id = $1 AND metadata->>'source_kind' = $3"
+            " AND metadata->'source_context'->>'ref' = $2", E, party, tp.TOPIC_MARKER_KIND)
+        n1 = await topics(pool)
+        fo = {}
+        got = await bs._topic_for_threadless(E, "plan the garden party for the neighbours", infer=False,
+                                             frame_out=fo)
+        st = await pool.fetchrow(
+            "SELECT c.closed_at, (SELECT count(*) FROM entity_memory m WHERE m.entity_id = $1"
+            "   AND m.metadata->>'source_kind' = $3 AND m.metadata->'source_context'->>'ref' = $2) AS marks"
+            "  FROM circles_threads c WHERE c.id = $2::uuid", E, party, tp.TOPIC_MARKER_KIND)
+        check("T a woken turn matching a topic the person closed starts a new topic",
+              got not in (roof, party) and await topics(pool) == n1 + 1, (got, await topics(pool), n1))
+        check("T ...and the closed topic stays closed, with no marker added",
+              st["closed_at"] is not None and st["marks"] == marks, (dict(st), marks))
+        offered = [c.get("ref") for c in ((fo.get("thread_choice") or {}).get("candidates") or [])]
+        check("T ...and it is not offered for the Host's pick", party not in offered, fo)
+        # Whether a match is clear is judged over every topic, the closed one
+        # too: a message that clearly matches the closed topic, or matches it
+        # and an open one alike, never lands in the open one for want of the
+        # closed one's score.
+        real_scores = tp.topic_scores
+        for closed_score, why in ((0.9, "clearly matches the closed topic"),
+                                  (0.72, "matches the closed topic as well as an open one")):
+            async def _scores(_pool, _e, _m, _s=closed_score):
+                return [(tp._topic_key("thread", party), _s), (tp._topic_key("thread", roof), 0.7)]
+            tp.topic_scores = _scores
+            try:
+                n1 = await topics(pool)
+                got = await bs._topic_for_threadless(E, "plan the garden party for the neighbours",
+                                                     infer=False)
+            finally:
+                tp.topic_scores = real_scores
+            check(f"T a woken turn that {why} starts a new topic, never the open one",
+                  got not in (roof, party) and await topics(pool) == n1 + 1, (got, roof, await topics(pool), n1))
+        got = await bs._topic_for_threadless(E, "plan the garden party for the neighbours")
+        check("T the person's own words matching it still open it again",
+              got == party and await pool.fetchval(
+                  "SELECT closed_at FROM circles_threads WHERE id = $1::uuid", party) is None, got)
+
+        # Closed between the placement's read and its landing: refused, nothing written.
+        await pool.execute("UPDATE circles_threads SET closed_at = now() WHERE id = $1::uuid", party)
+        try:
+            await tp.land_topic(pool, E, tp.Pick(ok=True, kind="thread", ref=party, title="Garden party"),
+                                current_key=None, reopen=False)
+            refused = False
+        except tp.PickGone:
+            refused = True
+        check("T a landing that may not reopen refuses a topic closed meanwhile, which stays closed",
+              refused and await pool.fetchval(
+                  "SELECT closed_at FROM circles_threads WHERE id = $1::uuid", party) is not None, refused)
+
+        await wipe(pool)
+        got = await bs._topic_for_threadless(E, "could you have a look")
+        title = await pool.fetchval("SELECT title FROM circles_threads WHERE id = $1::uuid", got) if got else None
+        check("T with no topic at all, a new topic titled from the message",
+              got and await topics(pool) == 1 and "have a look" in str(title or ""), (got, title))
+    finally:
+        bs._pool = old_pool
+
+    # Which sends reach it, and which say their words are the person's: the
+    # placement is stubbed so no turn runs.
+    seen: list = []
+
+    class _Stop(Exception):
+        pass
+
+    async def stub(entity_id, message, *, infer=True, frame_out=None):
+        seen.append((message, infer))
+        raise _Stop
+
+    real, bs._topic_for_threadless, bs._pool = bs._topic_for_threadless, stub, pool
+    try:
+        # The brain API with the Circles app's token, a forwarded decision
+        # (no app), a woken system turn with no thread.
+        for kw in ({"app_id": "circles"}, {"session_id": "s-forward"},
+                   {"app_id": "circles", "system_turn": True}):
+            seen.clear()
+            with contextlib.suppress(_Stop):
+                await bs.send_message(entity_id=E, message="m", **kw).__anext__()
+            want = [("m", not kw.get("system_turn"))]
+            check(f"T send_message {sorted(kw)} is placed by the rule, the person's topic "
+                  + ("looked for" if want[0][1] else "not looked for"), seen == want, seen)
+    finally:
+        bs._topic_for_threadless, bs._pool = real, old_pool
+
+    # The placement reaches the turn: send_message puts it in the frame the
+    # turn is started with, beside what the caller's own frame says. Read
+    # where send_message hands the frame on (the root thread's check); no
+    # turn runs.
+    from mastercode.runtime import root_turn
+    frames: list = []
+
+    async def refusal(_pool, _eid, thread_id, *, person, frame=None):
+        frames.append((thread_id, frame))
+        raise _Stop
+
+    real_refusal, root_turn.words_refusal, bs._pool = root_turn.words_refusal, refusal, pool
+    try:
+        await wipe(pool)
+        roof = await topic(pool, "Shed roof repair", "replace the two cracked panels on the shed roof",
+                           "Ordered the panels; they arrive Thursday.", mins=3)
+        with contextlib.suppress(_Stop):
+            await bs.send_message(entity_id=E, message=FOLLOW_UPS[1], app_id="circles",
+                                  frame={"view": "the shed"}).__anext__()
+        tid, fr = frames[-1] if frames else (None, None)
+        fr = fr if isinstance(fr, dict) else {}
+        check("T send_message starts the turn with the placement in its frame, the caller's frame kept",
+              tid == roof and (fr.get("topic") or {}).get("title") == "Shed roof repair"
+              and ((fr.get("thread_choice") or {}).get("landed") or {}).get("basis") == "stayed"
+              and fr.get("view") == "the shed", frames)
+    finally:
+        root_turn.words_refusal, bs._pool = real_refusal, old_pool
+    check("T a Workbench page's send and a hidden lane's are never placed in Circles",
+          not bs._lands_in_circles({"app_id": "workbench", "project_id": 1})
+          and not bs._lands_in_circles({"app_id": "scheduled_task"}))
+
+
 async def main(dsn):
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4)
     try:
@@ -401,6 +591,7 @@ async def main(dsn):
         await asection("O. the person's only topic", only_topic(pool))
         await asection("F. a long chain of moves", long_chain(pool))
         await asection("D. two sends into a topic just made", two_sends(pool))
+        await asection("T. a send that names no thread", threadless(pool))
     finally:
         await pool.close()
 

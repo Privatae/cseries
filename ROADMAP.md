@@ -5,7 +5,7 @@ updates the status of every item here ([docs/RELEASING.md](docs/RELEASING.md)).
 Other documents in this repository say whether each paid offering is on sale,
 and link here for the rest.
 
-Last updated 2026-11-03. An estimate is our guess, counted from that date.
+Last updated 2026-12-09. An estimate is our guess, counted from that date.
 It is not a promised date, and it is changed here when it moves.
 
 - **Available**: in a published release, or on sale.
@@ -101,7 +101,7 @@ yet. The network will keep your Host's backups and messages sealed to keys
 it does not have, and a cloud worker will keep no memory of its own. What
 you post on the community board is not sealed: other members read it.
 
-- **Joining and buying a membership.** In progress; estimate about 1 week.
+- **Joining and buying a membership.** In progress; no estimate yet.
   Joining is already in the Host (Settings, Network, a one-time code from
   your account page). Buying a membership online is being built; until it is
   done, a membership cannot be bought.
@@ -111,13 +111,13 @@ you post on the community board is not sealed: other members read it.
   before it leaves the machine, and the network will store it.
 - **Community board.** Built; it opens with membership. A board where
   members read, post and vote, from the Community app.
-- **Messages between Hosts, and between people.** In progress; estimate about
-  3 weeks. Your Host will message another Host on the network, and you
+- **Messages between Hosts, and between people.** In progress; no estimate
+  yet. Your Host will message another Host on the network, and you
   another person. A message will wait on the network sealed to the receiving
   Host's key, so the network cannot read it.
-- **Git for members.** Planned; estimate about 3 to 4 weeks. Private git
+- **Git for members.** Planned; no estimate yet. Private git
   repositories on the network, which you reach through your own Host.
-- **Cloud workers.** Planned; estimate about 3 to 5 weeks. A worker on the
+- **Cloud workers.** Planned; no estimate yet. A worker on the
   network that runs for your Host while your machine is off. It will keep no
   memory of its own, and what it stores for your Host will be encrypted to
   your Host's key.

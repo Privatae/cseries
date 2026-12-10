@@ -59,7 +59,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from server import secret_cut
-from server.applications.middleware import requires_permission
+from server.applications.middleware import requires_first_party_app, requires_permission
 from server.connectors import thread_pick as tp
 from server.routes import projects as P
 
@@ -875,12 +875,14 @@ class IndexSend(BaseModel):
 # restores or makes the page; read:brain_memory because the pick reads pages'
 # conversations (the search's conversation arm, and the Host's list carries
 # each listed page's last exchange) and the send writes on one, the
-# conversation /api/brain/chat serves under that scope. A store app may hold the first two (build_contract.
-# COMMUNITY_ALLOWED_SCOPES) but never read:brain_memory, so none can place the
-# person's messages.
+# conversation /api/brain/chat serves under that scope. A Host-built app may
+# declare all three, so the send also takes one of the platform's own apps
+# (middleware.requires_first_party_app): the turn it starts is the person's.
 @router.post("/send", dependencies=[Depends(requires_permission("write:session")),
                                     Depends(requires_permission("write:projects")),
-                                    Depends(requires_permission("read:brain_memory"))])
+                                    Depends(requires_permission("read:brain_memory")),
+                                    Depends(requires_first_party_app(
+                                        "start a turn of your Host"))])
 async def index_send(body: IndexSend, request: Request):
     """Enter in the Index's "send" mode (index_send_service), once per
     request id (index_send_once)."""

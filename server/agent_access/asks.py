@@ -237,6 +237,15 @@ def _needs(permission: str):
     return Depends(requires_permission(permission))
 
 
+def _first_party(what: str):
+    """Taking a connected agent's access away is the person's, in Settings:
+    write:session alone does not say so (a Host-built app may declare it), so
+    the platform's own apps only (middleware.requires_first_party_app). Listed
+    after _needs, so a token without the scope is refused on scope first."""
+    from server.applications.middleware import requires_first_party_app
+    return Depends(requires_first_party_app(what))
+
+
 @router.get("/api/agent-access/connections", dependencies=[_needs("read:session")])
 async def connections(request: Request):
     pool, eid = _pool_eid()
@@ -254,7 +263,8 @@ async def connections(request: Request):
 
 
 @router.post("/api/agent-access/connections/{connection_id}/revoke",
-             dependencies=[_needs("write:session")])
+             dependencies=[_needs("write:session"),
+                           _first_party("disconnect an agent from your Host")])
 async def revoke_connection(connection_id: int):
     pool, eid = _pool_eid()
     if pool is None:
@@ -264,7 +274,9 @@ async def revoke_connection(connection_id: int):
     return {"ok": True}
 
 
-@router.post("/api/agent-access/grants/{grant_id}/revoke", dependencies=[_needs("write:session")])
+@router.post("/api/agent-access/grants/{grant_id}/revoke",
+             dependencies=[_needs("write:session"),
+                           _first_party("take back what a connected agent may do")])
 async def revoke_grant(grant_id: int):
     pool, eid = _pool_eid()
     if pool is None:

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from server import brain_service, secret_cut
-from server.applications.middleware import requires_permission
+from server.applications.middleware import requires_first_party_app, requires_permission
 
 logger = logging.getLogger("privatae.brain")
 
@@ -135,7 +135,15 @@ async def get_session_messages(session_id: str):
 # directly. No callers remain.
 
 
-@router.post("/messages", dependencies=[Depends(requires_permission("write:session"))])
+# Starting, steering or stopping a Host turn: the platform's own apps only
+# (middleware.requires_first_party_app), whatever scope another app holds.
+_HOST_TURN = "start a turn of your Host"
+_HOST_TURN_STEER = "put words into a turn of your Host"
+_HOST_TURN_STOP = "stop a turn of your Host"
+
+
+@router.post("/messages", dependencies=[Depends(requires_permission("write:session")),
+                                        Depends(requires_first_party_app(_HOST_TURN))])
 async def send_message_session_free(request: Request):
     """No-sessions write path. The Workbench and any other client should call
     this instead of /api/brain/sessions/{session_id}/messages.
@@ -299,7 +307,8 @@ async def brain_turn_stream(turn_id: str, from_seq: int = 0):
     )
 
 
-@router.post("/turns/{turn_id}/nudge", dependencies=[Depends(requires_permission("write:session"))])
+@router.post("/turns/{turn_id}/nudge", dependencies=[Depends(requires_permission("write:session")),
+                                                     Depends(requires_first_party_app(_HOST_TURN_STEER))])
 async def brain_turn_nudge(turn_id: str, request: Request) -> dict:
     """The person's words into the running turn — the composer's Send while
     the turn holds. The words go in
@@ -404,7 +413,8 @@ async def brain_pending(request: Request, project_id: int | None = None) -> dict
     return {"ok": True, "words": await _pw.held_for(pool, eid, compose_thread_key(eid, app_id, project_id))}
 
 
-@router.post("/turns/{turn_id}/cancel", dependencies=[Depends(requires_permission("write:session"))])
+@router.post("/turns/{turn_id}/cancel", dependencies=[Depends(requires_permission("write:session")),
+                                                      Depends(requires_first_party_app(_HOST_TURN_STOP))])
 async def brain_turn_cancel(turn_id: str) -> dict:
     from server.turn_registry import get_turn_registry
     out = await get_turn_registry().cancel(turn_id)

@@ -324,7 +324,7 @@ async def host_gate(pool, eid: int, server: str, op: str):
         grant = await signed_grant_for(pool, verify_pubkey, server, op)
         return (grant or {}), None
     reason = ("server is quarantined" if server in quarantined
-              else "server is suspended" if server in suspended
+              else nac_mgmt.suspended_reason(suspended) if server in suspended
               else nac_mgmt.deny_reason(denied))
     await nac_mgmt.audit_mgmt(pool, eid, server, op, exit_code=EXIT_REFUSED,
                               decision="denied-user" if denied is not None else "denied-pod")

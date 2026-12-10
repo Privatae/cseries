@@ -15,7 +15,7 @@ import secrets
 from typing import Optional
 
 from fastapi import APIRouter, Header, HTTPException, Depends, Request
-from server.applications.middleware import requires_permission
+from server.applications.middleware import requires_first_party_app, requires_permission
 from pydantic import BaseModel
 
 from server import brain_service
@@ -146,7 +146,17 @@ async def list_tokens():
     }
 
 
-@router.post("/tokens", dependencies=[Depends(requires_permission("write:session"))])
+# A token minted here lets an outside agent reach the Host over MCP: who gets
+# one, and taking one away, are the person's to decide, never another app's.
+# write:session alone does not say so: a Host-built app may declare it. So the
+# platform's own apps only (middleware.requires_first_party_app).
+_MINT = [Depends(requires_permission("write:session")),
+         Depends(requires_first_party_app("give an outside agent a way into your Host"))]
+_REVOKE = [Depends(requires_permission("write:session")),
+           Depends(requires_first_party_app("take away an outside agent's way into your Host"))]
+
+
+@router.post("/tokens", dependencies=_MINT)
 async def create_token(
     body: CreateToken,
     request: Request,
@@ -264,7 +274,7 @@ async def create_token(
     }
 
 
-@router.delete("/tokens/{token_id}", dependencies=[Depends(requires_permission("write:session"))])
+@router.delete("/tokens/{token_id}", dependencies=_REVOKE)
 async def revoke_token(token_id: int):
     pool = brain_service.get_pool()
     if pool is None:

@@ -370,3 +370,48 @@ async def _admit(request: Request, perms: tuple[str, ...]) -> None:
             detail=(f"app {tok.app_id!r} did not declare permission {perms[0]!r}" if len(perms) == 1
                     else f"app {tok.app_id!r} did not declare any of the permissions {list(perms)!r}"),
         )
+
+
+# Stamped on requires_first_party_app()'s dependency so a reader of the route
+# table can tell which routes only the platform's own apps may call.
+FIRST_PARTY_ATTR = "_first_party_only"
+
+TURN_REFUSAL = ("only your own windows and the platform's own apps can do this. "
+                "An app may call a model only for a purpose it declares, and never "
+                "speaks as you or acts as your Host")
+
+
+def requires_first_party_app(what: str) -> Callable:
+    """FastAPI dependency, listed AFTER the route's requires_permission: admit
+    only a token whose app is installed as the platform signed it (native or
+    standard provenance, registry.installed_first_party).
+
+    For the routes that start, steer or stop one of the Host's turns. A turn
+    runs on the owner's key with the Host's whole tool set, whatever scopes the
+    calling app holds (runtime/tools.py: an app's permissions are audit-only
+    there), and the words it is given are read as the person's. A scope alone
+    cannot carry that: a store (community) app may declare write:session, and a
+    Host-built (custom) app may declare any scope. So a store app, a Host-built
+    app, a token whose app is not installed, and a failed read are all refused,
+    with `what` saying what was refused."""
+
+    async def _dep(request: Request) -> None:
+        tok = getattr(request.state, "app_token", None)
+        app_id = str(getattr(tok, "app_id", "") or "")
+        if not app_id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="application token required",
+            )
+        from server import brain_service
+        from server.applications import registry
+        if await registry.installed_first_party(brain_service.get_pool(), app_id):
+            return
+        log.warning("first-party route %s refused for app %r", request.scope.get("path"), app_id)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"app {app_id!r} may not {what}: {TURN_REFUSAL}",
+        )
+
+    setattr(_dep, FIRST_PARTY_ATTR, what)
+    return _dep

@@ -30,11 +30,11 @@ import json
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from server import brain_service
-from server.applications.middleware import requires_permission
+from server.applications.middleware import requires_first_party_app, requires_permission
 
 logger = logging.getLogger("privatae.pc.decisions")
 
@@ -321,8 +321,11 @@ async def _write_decision_review_inbox(
         return None
 
 
+_PROPOSE_INTO = "ask a decision whose answer goes into a conversation or a platform change"
+
+
 @router.post("/propose", dependencies=[Depends(requires_permission("write:decision"))])
-async def propose_decision(req: ProposeRequest):
+async def propose_decision(req: ProposeRequest, request: Request):
     """Host emits a decision proposal. Writes the decisions row and the
     corresponding inbox_messages row (kind='decision'). Returns the new
     decision_id so the caller can reference it in subsequent telemetry.
@@ -337,6 +340,19 @@ async def propose_decision(req: ProposeRequest):
     its own framing of the proposal (e.g., "I asked something similar
     before, and you chose X").
     """
+    # Where an answer goes is the platform's own apps' to name
+    # (middleware.requires_first_party_app). A decision with a session_id is
+    # answered by a Host turn in that conversation, in words that read as the
+    # person's (decisions_service.forward_decision_turn); no app has a
+    # conversation of its own there, so another app may name none. A
+    # cseries_proposal context makes the person's "approve" approve that
+    # platform change (decisions_service, the bridge relay), so another app may
+    # not carry one either. Anything else any holder of write:decision still
+    # proposes, as before.
+    if req.session_id is not None or (isinstance(req.context, dict)
+                                      and "cseries_proposal" in req.context):
+        await requires_first_party_app(_PROPOSE_INTO)(request)
+
     pool = brain_service.get_pool()
     if pool is None:
         raise HTTPException(status_code=503, detail="brain pool not ready")
@@ -505,7 +521,7 @@ async def propose_decision(req: ProposeRequest):
 
 @router.post("/{decision_id}/resolve",
              dependencies=[Depends(requires_permission("resolve:decision"))])
-async def resolve_decision(decision_id: int, req: ResolveRequest):
+async def resolve_decision(decision_id: int, req: ResolveRequest, request: Request):
     """User picks an option. Writes chosen_key + decided_at on the row,
     marks the inbox message as read, and dispatches a synthetic user turn
     back to the host so execution resumes from the conversational layer.
@@ -525,6 +541,21 @@ async def resolve_decision(decision_id: int, req: ResolveRequest):
     entity_id = _self_entity_id()
     if entity_id is None:
         raise HTTPException(status_code=500, detail="this container has no host id bound")
+
+    # A decision asked in a conversation is answered by a Host turn there,
+    # with words that read as the person's ("I chose ..."): resolving one
+    # starts a turn of the Host. resolve:decision is a scope a store app may
+    # declare, so such a decision is the platform's own apps' to resolve
+    # (middleware.requires_first_party_app). So is one wrapping a platform
+    # change (context cseries_proposal): its approve is relayed to the
+    # platform as that change's approval (decisions_service). One asked
+    # nowhere starts no turn and resolves as before.
+    if await pool.fetchval(
+            "SELECT session_id IS NOT NULL OR (jsonb_typeof(context) = 'object' "
+            "AND context ? 'cseries_proposal') "
+            "FROM decisions WHERE id = $1 AND entity_id = $2",
+            decision_id, entity_id):
+        await requires_first_party_app("answer a decision your Host asked you")(request)
 
     from server import decisions_service
     try:

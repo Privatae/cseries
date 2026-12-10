@@ -1185,6 +1185,11 @@ async def upsert_heartbeat(pool, entity_id: int, payload: dict) -> Optional[dict
     # is zero, by the box's rule.
     record_dropped = _pg.narrow_record_dropped(payload.get("machine_record_dropped"))
     record_dropped_json = json.dumps(record_dropped) if record_dropped is not None else None
+    # The machine's coder-run room (v259): what placement counts a paired
+    # machine's free runs from (applications/coding_placement.free_runs_of).
+    from server.applications.coding_placement import narrow_coders_block
+    coders = narrow_coders_block(payload.get("coders"))
+    coders_json = json.dumps(coders) if coders is not None else None
     # THE WAKE NEEDS THE BEAT THIS ONE REPLACES.
     # Read before the write, because the statement below is an upsert and its
     # RETURNING hands back the row AFTER the update. One primary-key lookup per
@@ -1221,12 +1226,12 @@ async def upsert_heartbeat(pool, entity_id: int, payload: dict) -> Optional[dict
              schedulers, scheduler_scan, peers, owner_claim,
              mode, anchor, pairings, unapproved_pairing_attempts, other_bastions,
              other_bastions_scanned_at, prep_tools, prep_scan, detect, alerts,
-             posture, record_dropped, tool_servers, tool_server_scan, last_seen_at)
+             posture, record_dropped, tool_servers, tool_server_scan, coders, last_seen_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11,
                 $12, $13, $14, $15::jsonb, $16::jsonb, COALESCE($17::jsonb, '[]'::jsonb), $18::jsonb,
                 $19::jsonb, $20::jsonb, $21, $22::jsonb, $23::jsonb, $24::jsonb,
                 $25::jsonb, $26, $27::jsonb, $28::jsonb, $29::jsonb, $30::jsonb,
-                $31::jsonb, $32::jsonb, $33::jsonb, $34::jsonb, now())
+                $31::jsonb, $32::jsonb, $33::jsonb, $34::jsonb, $35::jsonb, now())
         ON CONFLICT (token_id) DO UPDATE SET
             hostname        = EXCLUDED.hostname,
             gateway_version = EXCLUDED.gateway_version,
@@ -1354,6 +1359,13 @@ async def upsert_heartbeat(pool, entity_id: int, payload: dict) -> Optional[dict
             -- never dated as current.
             tool_servers    = COALESCE(EXCLUDED.tool_servers, network_bastion_heartbeat.tool_servers),
             tool_server_scan = EXCLUDED.tool_server_scan,
+            -- Coder runs (v259): REPLACED, never kept. The box sends the block
+            -- only while it would accept a run-up from this pairing, and omits
+            -- it otherwise (client-go agents.go: "Absent, never empty"), so a
+            -- beat without it means "no coding runs here now", not "too old to
+            -- say": keeping the last one would offer room the machine has
+            -- withdrawn.
+            coders          = EXCLUDED.coders,
             last_seen_at    = now()
         RETURNING token_id, last_seen_at, detect, alerts
         """,
@@ -1391,6 +1403,7 @@ async def upsert_heartbeat(pool, entity_id: int, payload: dict) -> Optional[dict
         record_dropped_json,
         tool_servers_json,
         tool_server_scan_json,
+        coders_json,
     )
     # THE WAKE. Fire-and-forget, never awaited, never
     # able to fail the beat — the heartbeat reply is liveness and a monitoring

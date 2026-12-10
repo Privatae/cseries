@@ -15,7 +15,7 @@ test('the committed release.json loads, holds only placeholders, and refuses to 
   assert.ok(loaded.placeholders.includes('images.host.digest'));
   assert.ok(loaded.placeholders.includes('guest.wsl-x64.sha256'));
   assert.ok(loaded.placeholders.includes('guest.lima-arm64.url'));
-  assert.equal(loaded.release.bastion.min_version, '0.53.2');
+  assert.equal(loaded.release.bastion.min_version, '0.64.0');
   assert.throws(() => release.requirePinned(loaded), (e) => e instanceof CliError && /development build/.test(e.message));
 });
 

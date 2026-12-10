@@ -235,14 +235,50 @@ DENY_ALL = "*"
 # created lazily by whoever first suspended a box. That is what v144 fixes.
 
 
+class SuspendUnreadable(frozenset):
+    """load_suspended_servers' answer when the suspend table cannot be read: every
+    server is in it and it is never empty, so each gate's `server in suspended`
+    refuses (QuarantineUnreadable's rule, for the other hold). It lists nothing, so
+    a page that shows the list shows none; such a page says the list is unknown
+    (suspended_unknown)."""
+
+    def __contains__(self, item) -> bool:
+        return True
+
+    def __bool__(self) -> bool:
+        return True
+
+
+SUSPEND_UNREADABLE_WORDS = ("the list of suspended machines could not be read, so every "
+                            "machine is held until it can be")
+
+
+def suspended_reason(suspended) -> str:
+    """The refusal's words for a server held by `suspended`: a suspend, or a
+    suspend list that could not be read."""
+    if isinstance(suspended, SuspendUnreadable):
+        return SUSPEND_UNREADABLE_WORDS
+    return "server is suspended"
+
+
+def suspended_unknown(suspended) -> bool:
+    """Whether `suspended` is the unreadable answer (a listing shows 'unknown')."""
+    return isinstance(suspended, SuspendUnreadable)
+
+
 async def load_suspended_servers(pool) -> set:
     """The set of currently-suspended server hostnames. A suspended server denies at
-    the gate regardless of its grants (the safe direction — a tighten always holds)."""
+    the gate regardless of its grants (the safe direction — a tighten always holds).
+
+    Fails closed: when the table cannot be read every server reads as suspended
+    (SuspendUnreadable). It used to answer an empty set, so an unreadable table
+    released every suspended machine at once."""
     try:
         rows = await pool.fetch("SELECT server FROM nac_bastion_suspend")
     except Exception as e:
-        log.info("load_suspended_servers unavailable: %r", e)
-        return set()
+        log.warning("load_suspended_servers unavailable (%r): every machine is held until it "
+                    "can be read", e)
+        return SuspendUnreadable()
     return {r["server"] for r in rows}
 
 
@@ -907,7 +943,7 @@ def _decide(grants: list, suspended: set, quarantined: set, eid: int, server: st
         return True, "", "ran"
     denied = mgmt_denied_by(grants, server, op)
     reason = ("server is quarantined" if server in quarantined
-              else "server is suspended" if server in suspended
+              else suspended_reason(suspended) if server in suspended
               else deny_reason(denied) if denied is not None
               else "no signed grant (default-deny)")
     decision = ("denied-user" if denied is not None and server not in suspended

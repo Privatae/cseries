@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import datetime as dt
 import hashlib
 import json
@@ -2265,6 +2266,39 @@ def _check_app_data(manifest: dict, got: dict, app_dir: Path, staged: bool) -> l
     return out
 
 
+# A Host whose other volumes are folders of its apps tree (a platform pod
+# mounts /app/workspace, /app/user-files and /app/secrets as subPath
+# app-state/<key> of the apps volume: host_backup._apps_tree_folders) takes
+# them with the apps tree, as apps/app-state/<key>/, and no files/<key>/. A
+# Host where they are volumes of their own (compose.yaml, a cloud machine)
+# reads them from those volumes, so a restore there routes such a folder to
+# its volume, as if the backup held it under files/<key>/; staged in the apps
+# tree, it would sit unread beside the live volume. A volume this restore
+# leaves as it is (UNVERIFIED_ROOTS_KEPT) is left so whichever way the backup
+# holds it. On a Host where the folder is the volume, nothing changes.
+APPS_STATE_PREFIX = "apps/app-state/"
+
+
+def _route_volume(name: str, *, into: dict, own: set) -> tuple[Optional[str], Optional[str]]:
+    """(the name a member of the backup is unpacked under, or None to read
+    past it; the volume it belongs to when the backup held that volume in its
+    apps tree, else None). `into`: the volumes this restore puts back (by
+    key); `own`: the FILE_ROOTS keys that are volumes of their own here."""
+    if not name.startswith(APPS_STATE_PREFIX):
+        return name, None
+    key, _, rest = name[len(APPS_STATE_PREFIX):].partition("/")
+    if key not in own:
+        return name, None           # a folder of the apps tree here too
+    if key not in into:
+        return None, None           # a volume this restore leaves as it is
+    # `rest` as it is: tarfile already drops a folder's trailing "/", so one
+    # left on another member is refused below (_safe_rel) as it is anywhere
+    # else in the backup.
+    if not rest:
+        return None, key            # the volume's own folder: it is there already
+    return f"{hb.FILES_PREFIX}/{key}/{rest}", key
+
+
 def unpack(src, identity: str, staged: Path, *, expect: Optional[dict] = None,
            trust_links: bool = False, spool: Optional[Path] = None,
            stage_app_data: Optional[bool] = None,
@@ -2331,6 +2365,17 @@ def unpack(src, identity: str, staged: Path, *, expect: Optional[dict] = None,
         if any(fr.staged.iterdir()):
             raise RestoreError(f"the staging folder in {fr.live} is not empty; cancel and try again")
         by_key[fr.key] = (fr, budget_for(fr.staged), os.path.realpath(fr.staged))
+    # FILE_ROOTS that are volumes of their own on this Host (not folders of
+    # the apps tree), whether this restore puts them back or leaves them.
+    own_volumes = set()
+    for key, path in hb.FILE_ROOTS:
+        with contextlib.suppress(OSError):
+            st = os.stat(path)
+            if _stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) not in in_apps:
+                own_volumes.add(key)
+    route = functools.partial(_route_volume, into=by_key, own=own_volumes)
+    # The volumes a backup held as folders of its apps tree (route).
+    held_in_apps: set[str] = set()
 
     def spend(n: int, name: str, dev: Optional[int] = None) -> None:
         b = budgets[apps_dev if dev is None else dev]
@@ -2412,6 +2457,11 @@ def unpack(src, identity: str, staged: Path, *, expect: Optional[dict] = None,
                     # restore names it to the owner.
                     raise RestoreError(f"the backup holds a name with a line break or another "
                                        f"control character in it ({name!r}), which backups never hold")
+                name, vol = route(name)
+                if vol:
+                    held_in_apps.add(vol)
+                if name is None:
+                    continue        # a volume this restore leaves as it is, or its own folder
                 if name.startswith("db/hostmem.dump."):
                     try:
                         idx = int(name.rsplit(".", 1)[1])
@@ -2598,6 +2648,7 @@ def unpack(src, identity: str, staged: Path, *, expect: Optional[dict] = None,
             if hb.unshowable(p):
                 raise RestoreError("the backup's manifest names a path with a line break or another "
                                    "control character in it, which backups never hold")
+            p = route(p)[0] or ""
             if not (p.startswith("apps/") or any(p.startswith(f"{hb.FILES_PREFIX}/{k}/")
                                                  for k in by_key)):
                 continue
@@ -2645,7 +2696,7 @@ def unpack(src, identity: str, staged: Path, *, expect: Optional[dict] = None,
         held = held if isinstance(held, dict) else {}
         file_roots = []
         for key, (fr, _dev, _real) in by_key.items():
-            if key not in held:
+            if key not in held and key not in held_in_apps:
                 shutil.rmtree(fr.staged, ignore_errors=True)
                 continue
             if not trust_links:

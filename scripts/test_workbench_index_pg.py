@@ -2352,7 +2352,8 @@ async def run(dsn):
         # ── W: the routes ───────────────────────────────────────────────────
         def scopes_of(router, path):
             return {(sorted(r.methods)[0], r.path): sorted(getattr(d.call, "_app_scope", "")
-                                                           for d in r.dependant.dependencies)
+                                                           for d in r.dependant.dependencies
+                                                           if getattr(d.call, "_app_scope", ""))
                     for r in router.routes if r.path == path}
         scopes = {**scopes_of(P.router, "/api/projects/index"), **scopes_of(P.router, "/api/projects/search"),
                   **scopes_of(W.router, "/api/workbench/index/send")}
@@ -2361,6 +2362,11 @@ async def run(dsn):
                          ("POST", "/api/projects/search"): ["read:projects"],
                          ("POST", "/api/workbench/index/send"): ["read:brain_memory", "write:projects",
                                                                  "write:session"]}, scopes)
+        from server.applications.middleware import FIRST_PARTY_ATTR
+        check("W the send takes one of the platform's own apps too (the turn it starts is the person's)",
+              any(getattr(d.call, FIRST_PARTY_ATTR, None)
+                  for r in W.router.routes if r.path == "/api/workbench/index/send"
+                  for d in r.dependant.dependencies))
         for lit in ("/api/projects/index", "/api/projects/search"):
             order = [r.path for r in P.router.routes if r.path in (lit, "/api/projects/{project_id}")]
             check(f"W {lit} is registered before /api/projects/{{project_id}}, which would take '{lit.rsplit('/', 1)[1]}'",

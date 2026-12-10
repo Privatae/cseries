@@ -880,8 +880,8 @@ your-machines:
   - external:bastion/client-go/ops.go
   - external:bastion/client-go/ops_bounds.go
   verified:
-    date: '2026-11-02'
-    digest: sha256:716bb617affb8e4c5c6ae8fbc80082de8756dfa6f14b97f701569e03549bab07
+    date: '2026-12-09'
+    digest: sha256:f035e3e812d81d4b20959080271d4b66eb3392d74189f2721d03fedc46eff1e7
 your-private-network:
   sources:
   - server/network/nac_egress.py::egress_decision

@@ -474,107 +474,110 @@ Counts by licence: MIT 365, ISC 37, Apache-2.0 17, BSD-3-Clause 6, (MPL-2.0 OR A
 - zod 4.4.3: MIT (circles-web, workbench-web)
 - zwitch 2.0.4: MIT (circles-web, community-web, workbench-web)
 
-### 3. Kernel image: Python and other software (99)
+### 3. Kernel image: Python and other software (102)
 
 - age (FiloSottile/age) binary 1.3.2, built from its release module with Go 1.27.2: BSD-3-Clause (age and the Go toolchain and modules compiled in); texts: age-1.3.2.LICENSE, age-1.3.2-go-deps/
 - aiohappyeyeballs 2.7.1: PSF-2.0
 - aiohttp 3.14.3: Apache-2.0 AND MIT
 - aiosignal 1.4.0: Apache-2.0
-- annotated-doc 0.0.5: MIT
+- annotated-doc 0.0.7: MIT
 - annotated-types 0.8.0: MIT
-- anyio 4.15.1: MIT
+- anyio 4.16.0: MIT
 - asyncpg 0.31.0: Apache-2.0
 - attrs 25.4.0: MIT
-- babel 2.18.0: BSD-3-Clause
 - boto3 1.40.72: Apache-2.0
 - botocore 1.40.76: Apache-2.0
 - cbor2 6.1.5: MIT; text: cbor2-6.1.5.LICENSE
-- certifi 2026.7.22: MPL-2.0
+- certifi 2026.10.19: MPL-2.0
 - cffi 2.1.1: MIT-0
-- charset-normalizer 3.5.2: MIT
-- click 8.5.0: BSD-3-Clause
-- courlan 1.4.0: Apache-2.0
+- charset-normalizer 3.5.3: MIT
+- claude-agent-sdk 0.2.163: MIT. The `claude` program bundled inside it is Anthropic's, under Anthropic's own terms (https://www.anthropic.com/legal/commercial-terms)
+- click 8.5.1: BSD-3-Clause
+- courlan 1.5.0: Apache-2.0
 - CPython 3.14.8: PSF-2.0 (plus the historical/bundled licences in the same file)
 - cryptography 50.0.2: Apache-2.0 OR BSD-3-Clause
 - curl_cffi 0.16.1: MIT (wrapper); statically links curl-impersonate 2.1.1 (MIT), libcurl 8.21.0 (curl), BoringSSL (Apache-2.0), brotli 1.2.0 (MIT), nghttp2 1.63.0, ngtcp2 1.20.0, nghttp3 1.15.0 (MIT), zlib 1.3.1 (Zlib), zstd 1.5.7 (BSD-3-Clause), libidn2 2.3.7 (LGPL-3.0-or-later; see NOTICE); texts in third_party/licenses
-- dateparser 1.4.3: BSD-3-Clause
+- dateparser 1.5.1: BSD-3-Clause
 - distro 1.9.0: Apache-2.0
 - fastapi 0.133.0: MIT
 - fastuuid 0.14.0: BSD-3-Clause
-- filelock 4.2.0: MIT
+- filelock 4.4.2: MIT
 - frozenlist 1.8.0: Apache-2.0
 - fsspec 2026.9.0: BSD-3-Clause
 - h11 0.16.0: MIT
-- hf-xet 1.7.0: Apache-2.0
+- hf-xet 1.8.2: Apache-2.0
 - htmldate 1.11.0: Apache-2.0
 - httpcore 1.0.9: BSD-3-Clause
-- httpcore2 2.13.1: BSD-3-Clause
+- httpcore2 2.18.1: BSD-3-Clause
 - httptools 0.9.0: MIT
-- httpx 0.28.1: BSD-3-Clause
-- httpx2 2.13.1: BSD-3-Clause
-- huggingface_hub 2.2.0: Apache-2.0
-- idna 3.20: BSD-3-Clause
+- httpx 0.29.0: BSD-3-Clause
+- httpx2 2.18.1: BSD-3-Clause
+- huggingface_hub 2.7.0: Apache-2.0
+- idna 3.21: BSD-3-Clause
 - importlib_metadata 8.9.0: Apache-2.0
 - Inter font (InterVariable.ttf from the official release, the picture renderer's font) 4.1 / font revision 4.001: OFL-1.1; text: inter-4.1.LICENSE.txt
 - Jinja2 3.1.6: BSD-3-Clause
-- jiter 0.17.0: MIT
+- jiter 0.19.0: MIT
 - jmespath 1.1.0: MIT
 - jsonschema 4.26.0: MIT
 - jsonschema-specifications 2025.9.1: MIT
-- jusText 3.0.2: BSD-2-Clause
+- jusText 5.1.0: BSD-2-Clause
 - litellm 1.97.0: MIT (enterprise/ carve-out not present in wheel)
-- lxml 6.1.3: BSD-3-Clause
-- lxml_html_clean 0.4.5: BSD-3-Clause
+- lxml 6.2.1: BSD-3-Clause
 - MarkupSafe 3.0.4: BSD-3-Clause
+- mcp 2.3.0: MIT
+- mcp-types 2.3.0: MIT
 - mss 10.0.0: MIT
 - multidict 6.9.1: Apache-2.0
 - openai 2.54.0: Apache-2.0
-- packaging 26.3: Apache-2.0 OR BSD-2-Clause
-- pillow 12.3.0: MIT-CMU; bundled libs incl. FreeType (FTL), libjpeg (IJG), libpng, xz, libtiff, libwebp, etc.
-- pip 26.2.1: MIT
+- opentelemetry-api 1.46.1: Apache-2.0
+- packaging 26.4: Apache-2.0 OR BSD-2-Clause
+- pillow 13.0.0: MIT-CMU; bundled libs incl. FreeType (FTL), libjpeg (IJG), libpng, xz, libtiff, libwebp, etc.
+- pip 26.2.2: MIT
 - propcache 0.5.4: Apache-2.0
 - pyasn1 0.6.4: BSD-2-Clause; text: pyasn1-0.6.4.LICENSE
-- pyasn1-modules 0.4.2: BSD-2-Clause; text: pyasn1-modules-0.4.2.LICENSE
-- pycparser 3.11: BSD-3-Clause
-- pydantic 2.14.1: MIT
-- pydantic-settings 2.16.0: MIT
-- pydantic_core 2.50.1: MIT
+- pyasn1_modules 0.4.2: BSD-2-Clause; text: pyasn1-modules-0.4.2.LICENSE
+- pycparser 3.12: BSD-3-Clause
+- pydantic 2.14.4: MIT
+- pydantic-settings 2.16.4: MIT
+- pydantic_core 2.50.5: MIT
+- PyJWT 2.15.1: MIT
 - PyNaCl 1.5.0: Apache-2.0
 - pyOpenSSL 26.4.0: Apache-2.0; text: pyOpenSSL-26.4.0.LICENSE (no NOTICE file in the wheel or at the upstream tag)
 - pytakumi 0.1.5: MIT OR Apache-2.0 (an unofficial Python binding of Takumi). Its native module compiles in Takumi 2.14.0 (MIT OR Apache-2.0) and the 165 crates.io crates its own SBOM lists (pytakumi-0.1.5.dist-info/sboms/), all permissive except cssparser 0.37.0, cssparser-macros 0.7.0, dtoa-short 0.3.5 and selectors 0.40.0 (MPL-2.0; where their source is: NOTICE), and it embeds the Geist font 1.500 (Latin subset, OFL-1.1); texts: pytakumi-0.1.5.LICENSE-MIT, pytakumi-0.1.5.LICENSE-APACHE, takumi-2.14.0.LICENSE-MIT, takumi-2.14.0.LICENSE-APACHE, pytakumi-0.1.5-crates.txt, geist-1.5.0.OFL.txt
 - python-dateutil 2.9.0.post0: Apache-2.0 AND BSD-3-Clause
 - python-dotenv 1.2.4: BSD-3-Clause
-- python-multipart 0.0.32: Apache-2.0
-- pytz 2026.5: MIT
+- python-multipart 0.0.34: Apache-2.0
+- pytz 2026.6: MIT
 - PyYAML 6.0.2: MIT
 - referencing 0.37.0: MIT
-- regex 2026.9.29: Apache-2.0 AND CNRI-Python
+- regex 2026.12.10: Apache-2.0 AND CNRI-Python
 - requests 2.34.2: Apache-2.0
 - rpds-py 2026.9.1: MIT
 - s3transfer 0.14.0: Apache-2.0
 - six 1.17.0: MIT
 - sniffio 1.3.1: MIT OR Apache-2.0
+- sse-starlette 3.7.1: BSD-3-Clause
 - starlette 1.3.1: BSD-3-Clause
 - tiktoken 0.14.0: MIT
-- tld 0.13.2: MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later
 - tokenizers 0.23.3: Apache-2.0; the wheel statically links 127 Rust crates, all permissive, listed in the wheel's own SBOM (tokenizers-0.23.3.dist-info/sboms/); the 19 whose own notice applies are in third_party/licenses/tokenizers-0.23.3-crates/
 - tqdm 4.70.1: MPL-2.0 AND MIT
 - trafilatura 2.2.0: Apache-2.0
-- tree-sitter 0.26.0: MIT
-- tree-sitter grammars (go, javascript, python, rust, sql, tsx, typescript) from tree-sitter-language-pack 1.22.1: MIT; texts: third_party/licenses/tree-sitter-grammars/
-- tree-sitter-language-pack 1.22.1: MIT
+- tree-sitter 0.27.0: MIT
+- tree-sitter grammars (go, javascript, python, rust, sql, tsx, typescript) from tree-sitter-language-pack 1.29.0, in /usr/local/share/tree-sitter-language-pack/tree-sitter-language-pack/v1.29.0/libs/ (libtree_sitter_go.so, libtree_sitter_javascript_orchard.so, libtree_sitter_python_orchard.so, libtree_sitter_rust_orchard.so, libtree_sitter_sql.so, libtree_sitter_tsx.so, libtree_sitter_typescript.so): MIT; texts: third_party/licenses/tree-sitter-grammars/
+- tree-sitter-language-pack 1.29.0: MIT
 - truststore 0.10.5: MIT
-- typing-inspection 0.4.4: MIT
+- typing-inspection 0.4.5: MIT
 - typing_extensions 4.16.0: PSF-2.0
-- tzlocal 5.4.4: MIT
+- tzlocal 5.4.5: MIT
 - urllib3 2.8.0: MIT
 - uvicorn 0.34.0: BSD-3-Clause
-- uvloop 0.23.0: MIT OR Apache-2.0
+- uvloop 0.24.0: MIT OR Apache-2.0
 - watchfiles 1.3.0: MIT
 - webauthn 3.0.1: BSD-3-Clause; text: webauthn-3.0.1.LICENSE
 - websockets 16.0: BSD-3-Clause
 - yarl 1.25.1: Apache-2.0
-- zipp 4.1.1: MIT
+- zipp 4.1.2: MIT
 
 ### 4. Kernel and database images: Debian packages (160)
 
@@ -756,9 +759,10 @@ beside those packages:
   its own apt layer (the notices file lists them).
 - ghcr.io/privatae/cseries-browser: the C-Series browser control service in
   /app, AGPL-3.0-only; Debian's chromium and its fonts, and the Python
-  distributions its Dockerfile pins (fastapi 0.115.0, uvicorn 0.32.0,
-  playwright 1.48.0, pydantic 2.9.2) with what they depend on, each listed
-  with its licence in the notices file.
+  distributions sidecars/browser/requirements.txt locks (fastapi 0.162.0,
+  uvicorn 0.32.0, playwright 1.48.0, pydantic 2.9.2, and every package they
+  depend on, each at an exact version), each listed with its licence in the
+  notices file.
 - ghcr.io/privatae/cseries-app-helper: a static Go binary built from
   sidecars/app-helper, AGPL-3.0-only, with the Go standard library compiled
   in (BSD-3-Clause), and the CA bundle copied from the Alpine build image's

@@ -14,7 +14,6 @@ and the container images keep every Debian package's copyright file under
 Licence choices for components offered under more than one licence:
   - dompurify: used under Apache-2.0.
   - json-schema: used under BSD-3-Clause.
-  - tld: used under LGPL-2.1-or-later.
   - libidn2 (statically linked in the curl_cffi wheel): used under
     LGPL-3.0-or-later. Its build inputs are public: curl_cffi 0.16.1 and
     curl-impersonate 2.1.1 publish the exact sources and build scripts.

@@ -412,8 +412,8 @@ class FanOutReq(BaseModel):
     prompt: str
     project_dir: Optional[str] = None
     # Where this request's runs go, for this request only: "auto" (the
-    # person's setting decides), "vm" (this Host's machine) or "desktop" (a
-    # paired desktop). None = the setting. It chooses only while the stored
+    # person's setting decides), "vm" (this Host's machine), "desktop" (any
+    # paired machine) or "machine:<name>" (that one). None = the setting. It chooses only while the stored
     # setting is auto: a person's pin wins, and a different place here is
     # ignored, not refused (applications/coding_placement.place).
     place: Optional[str] = None
@@ -8653,9 +8653,11 @@ async def fan_out(req: FanOutReq) -> dict:
     # A request's own place is checked with the rest of its input, before the
     # credential refresh and the reconnect alerts below act on it.
     if req.place is not None:
-        from server.applications.coding_placement import SETTINGS as _PLACES
-        if str(req.place).strip().lower() not in _PLACES:
-            raise HTTPException(400, f"place must be one of {', '.join(_PLACES)}")
+        from server.applications.coding_placement import (
+            MACHINE_PREFIX as _MP, SETTINGS as _PLACES, is_setting as _is_place)
+        if not _is_place(req.place):
+            raise HTTPException(400, f"place must be one of {', '.join(_PLACES)} "
+                                     f"or {_MP}<a paired machine's name>")
 
     # Pre-dispatch validity: don't fire-and-forget into a harness whose credential
     # is missing or expired. Skip it, push a 'reconnect X' inbox alert, and report

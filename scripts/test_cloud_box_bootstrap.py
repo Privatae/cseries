@@ -883,10 +883,11 @@ check(len(pairs) == 1 and pairs[0][0][-1] == "-" and (pairs[0][1] or "").split("
       "the bastion pairs with `pair ... -` and reads the token on its standard input", pairs)
 check(not any(CANARY in a for c, _ in ran for a in c) and not any(CANARY in m for m in logged),
       "no command line the box runs, and no line it logs, holds the pairing token", (ran, logged))
-check(cc.BASTION_MIN_VERSION == "0.53.2" and
+check(cc.BASTION_MIN_VERSION == "0.64.0" and
+      cc.parse_version(cc.BASTION_MIN_VERSION) >= cc.parse_version("0.53.2") and
       json.load(open(os.path.join(ROOT, "packages/cseries/release.json")))["bastion"]["min_version"]
       == cc.BASTION_MIN_VERSION,
-      "the box needs the bastion that reads `pair -`, the cseries command's floor too")
+      "the box needs bastion 0.64.0 (it reads `pair -` and rebuilds a silent pairing), the cseries command's floor too")
 
 # A box with no bastion_binary downloads its bastion. fetch_to_file writes
 # the file with open(..., "wb") (0644 under the usual umask) and

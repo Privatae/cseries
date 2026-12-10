@@ -66,7 +66,9 @@ def refusal(op: str, stderr: str) -> dict:
                  ("refused: op '…' not permitted on this host") — update it
     """
     s = stderr or ""
-    if "server is suspended" in s or "server is quarantined" in s:
+    from server.network.nac_mgmt import SUSPEND_UNREADABLE_WORDS
+    if ("server is suspended" in s or "server is quarantined" in s
+            or SUSPEND_UNREADABLE_WORDS in s):
         return {"state": "held", "reason": s}  # the user paused or quarantined this box; not a grant matter
     if s.startswith("refused:"):
         return {"state": "too-old", "reason": f"this bastion does not know {op} — "

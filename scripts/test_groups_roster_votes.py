@@ -313,15 +313,15 @@ async def main() -> int:
     from cryptography.hazmat.primitives import serialization as _ser
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     VEC_TERMS = {"v": 1, "kind": "group_vote", "group": "42", "ballot": "7",
-                 "voter": 122, "choice": "yes", "seq": 3,
+                 "voter": 9101, "choice": "yes", "seq": 3,
                  "nonce": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
                  "signed_at": "2026-09-17T12:00:00+00:00"}
     VEC_CANONICAL = (b'{"ballot":"7","choice":"yes","group":"42","kind":"group_vote",'
                      b'"nonce":"0f1e2d3c4b5a69788796a5b4c3d2e1f0","seq":3,'
-                     b'"signed_at":"2026-09-17T12:00:00+00:00","v":1,"voter":122}')
+                     b'"signed_at":"2026-09-17T12:00:00+00:00","v":1,"voter":9101}')
     VEC_PUB_B64 = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="
-    VEC_SIG_B64 = ("/DFnd8jVWpC/6ky5fE2n3pktHmH1uFZIVKRIuQO6vWmRXvnb5vw1uPa4LmOA116/"
-                   "vyvM02bTpyyttj36Qwx+Ag==")
+    VEC_SIG_B64 = ("UGAX5OKFV70h+R9eYwwwfmLLDPjtCvV39yt2HzVL4/mvoVbLcNj7UE+g0G0gmw7N"
+                   "JpbMOuSpiNO+CfjXrd1BBw==")
     vk = Ed25519PrivateKey.from_private_bytes(bytes(range(1, 33)))
     vpub = vk.public_key().public_bytes(_ser.Encoding.Raw, _ser.PublicFormat.Raw)
     check(base64.b64encode(vpub).decode() == VEC_PUB_B64,

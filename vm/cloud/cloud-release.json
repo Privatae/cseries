@@ -12,5 +12,5 @@
     "creative": {"ref": "dev", "digest": "dev"},
     "harness_src": {"url": "dev", "sha256": "dev"}
   },
-  "bastion": {"min_version": "0.53.2"}
+  "bastion": {"min_version": "0.64.0"}
 }

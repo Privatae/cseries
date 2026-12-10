@@ -174,6 +174,12 @@ class _Pool:
             return {A: "Q3 plan", B: "Garden"}.get(a[0], "")
         return None
 
+    async def fetchrow(self, sql, *a):
+        # thread_choice._state: a live topic's row (open: closed_at NULL).
+        if "FROM circles_threads" in sql and "deleted_at IS NULL" in sql:
+            return {"closed_at": None} if a[0] in (A, B) else None
+        return None
+
 
 async def _ctx(pool, eid, sid, scope, query):
     return {"where_it_stands": f"state of {scope['ref']}"}

@@ -15,7 +15,7 @@ Once a machine runs a [bastion](wiki:the-bastion), your Host can watch it and wo
 
 ## What is Oversight?
 
-The Oversight app, which comes with every Host, lists the problems your machines have reported, worst first, with when each was first seen and last seen. The list is built every five minutes, with no model, from what each bastion reports: its alerts, programs that differ from the baseline it recorded, the machine's health, whether it is still checking in, and the machine's own record of findings.
+The Oversight app, which comes with every Host, lists the problems your machines have reported, worst first, with when each was first seen and last seen. The list is built every five minutes, with no model, from what each bastion reports: its alerts, programs that differ from the baseline it recorded, the machine's health, whether it is still checking in, and the machine's own record of findings. A listening port the machine flagged keeps its last-seen time current for as long as the machine still reports it open, updated each time your Host reads the machine's record (about every fifteen minutes), and its row names the account and program holding the port.
 
 It lists problems only. An empty list means nothing is filed, not that every machine was checked; the Machines view says which machines are actually being watched. The one action is **Mark resolved**, which records that you dealt with a finding. Your Host can read the findings but cannot mark one resolved.
 

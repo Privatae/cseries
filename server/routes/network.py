@@ -1112,10 +1112,14 @@ async def nac_endpoints_list():
     # whole-mesh cut — its concentrator peer is also dropped). Both override standing grants
     # without deleting them; resume/release restores them.
     from server.network import nac_mgmt
-    suspended = sorted(await nac_mgmt.load_suspended_servers(pool))
+    _susp = await nac_mgmt.load_suspended_servers(pool)
+    suspended = sorted(_susp)
     quarantined = sorted(await nac_mgmt.load_quarantined(pool))
-    return {"endpoints": out, "suspended": suspended, "quarantined": quarantined,
-            "engine": live["engine"]}
+    # An unreadable suspend list lists no one (every machine is held at the
+    # gates meanwhile): the tab shows the list as unknown, never as "none".
+    return {"endpoints": out, "suspended": suspended,
+            "suspended_unknown": nac_mgmt.suspended_unknown(_susp),
+            "quarantined": quarantined, "engine": live["engine"]}
 
 
 async def _factor_from_owner_window(request: Request) -> None:

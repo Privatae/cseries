@@ -30,6 +30,10 @@ server/connectors/thread_pick.py), against a real kernel schema.
      is waited for; a carry that fails moves nothing;
   P. a rule the Host's pick files in a project, from a thread that stays or a
      new topic folded in, ends as a rule taught there does (no project tag);
+  K. the Host's pick of a topic the person closed (a pick runs only in a turn
+     from the person's own words) files the exchange there and opens the
+     topic again, and its tool result says so, also when it was closed after
+     the pick; a deleted topic is still refused, in words that say deleted;
   I. the Workbench's pages are scored the same way (page_scores), only the
      pages asked about.
 
@@ -490,6 +494,91 @@ async def run(pool):
           res_n.get("moved") and await shape(nr) == want, (res_n, await shape(nr), want))
     check("P ...and from a new topic folded into it",
           res_f.get("moved") and await shape(fr_) == want, (res_f, await shape(fr_), want))
+
+    print("K. a topic the person closed, picked in their turn")
+    from types import SimpleNamespace
+    shut = await topic("Garden fence", "the garden fence needs new posts", "Noted, new posts.")
+    here = await topic("Paint colours", "the hallway should be pale green", "Pale green it is.")
+    await pool.execute("UPDATE circles_threads SET closed_at = now() WHERE id = $1::uuid", shut)
+    kch = tc.from_frame({"thread_choice": tc.frame_value(
+        surface="circles", candidates=[{"kind": "thread", "ref": shut, "title": "Garden fence"}],
+        landed={"kind": "thread", "ref": here, "title": "Paint colours", "provisional": False})})
+    ksess = SimpleNamespace(entity_id=E, session_id="s-tc-k", recall_scope=None, thread_id=here)
+    kres = await tc.pick(pool, ksess, {"thread": f"thread:{shut}", "reason": "about the fence"}, kch,
+                         user_message="and the fence gate too")
+    kout = kres.get("result") if isinstance(kres.get("result"), dict) else {}
+    check("K the pick of a closed topic is taken, and the tool result says it opens again",
+          kres.get("status") == "ok" and kout.get("moved_to", {}).get("reopens") is True
+          and "opens it again" in str(kout.get("note")), kres)
+    ku = await write_turn_row(pool, E, "s-tc-k", "user", "and the fence gate too",
+                              tags={"source_context": ct.descriptor_for(here), "app_id": "circles"})
+    kmv = await tc.move_exchange(pool, E, kch, src=ct.descriptor_for(here), user_row_task=done(ku))
+    check("K the exchange moves there and the topic is open again",
+          kmv.get("moved") and kmv.get("to") == {"kind": "thread", "ref": shut}
+          and await pool.fetchval("SELECT closed_at FROM circles_threads WHERE id = $1::uuid", shut) is None,
+          (kmv, await pool.fetchval("SELECT closed_at FROM circles_threads WHERE id = $1::uuid", shut)))
+    # Closed between the pick and the turn's end: the move still opens it.
+    later = await topic("Roof gutters", "the gutters overflow in heavy rain", "Noted.")
+    lch = tc.from_frame({"thread_choice": tc.frame_value(
+        surface="circles", candidates=[{"kind": "thread", "ref": later, "title": "Roof gutters"}],
+        landed={"kind": "thread", "ref": here, "title": "Paint colours", "provisional": False})})
+    lres = await tc.pick(pool, SimpleNamespace(entity_id=E, session_id="s-tc-l", recall_scope=None,
+                                               thread_id=here),
+                         {"thread": f"thread:{later}"}, lch, user_message="gutter guards?")
+    check("K an open topic's pick says nothing about reopening",
+          lres.get("status") == "ok" and "reopens" not in lres["result"]["moved_to"]
+          and "opens it again" not in lres["result"]["note"], lres)
+    await pool.execute("UPDATE circles_threads SET closed_at = now() WHERE id = $1::uuid", later)
+    lu = await write_turn_row(pool, E, "s-tc-l", "user", "gutter guards?",
+                              tags={"source_context": ct.descriptor_for(here), "app_id": "circles"})
+    lmv = await tc.move_exchange(pool, E, lch, src=ct.descriptor_for(here), user_row_task=done(lu))
+    check("K ...closed after the pick, the move still files it there and opens it",
+          lmv.get("moved") and await pool.fetchval(
+              "SELECT closed_at FROM circles_threads WHERE id = $1::uuid", later) is None, lmv)
+    gone_t = await topic("Old shed", "the old shed roof leaks", "Noted.")
+    await ct.delete_thread(pool, E, gone_t)
+    gch = tc.from_frame({"thread_choice": tc.frame_value(
+        surface="circles", candidates=[{"kind": "thread", "ref": gone_t, "title": "Old shed"}],
+        landed={"kind": "thread", "ref": here, "title": "Paint colours", "provisional": False})})
+    gres = await tc.pick(pool, SimpleNamespace(entity_id=E, session_id="s-tc-g", recall_scope=None,
+                                               thread_id=here),
+                         {"thread": f"thread:{gone_t}"}, gch, user_message="the shed")
+    check("K a deleted topic is still refused, and the refusal says deleted",
+          gres.get("status") == "error" and "deleted meanwhile" in str(gres.get("result"))
+          and "closed" not in str(gres.get("result")), gres)
+    # Deleted while the move runs: a delete still uncommitted when the move
+    # reads the topic holds the move until it commits, and then the move
+    # files nothing there (an unlocked read would see the topic live and move
+    # the person's words into a topic the delete has already forgotten).
+    race = await topic("Bike chain", "the bike chain slips", "Noted.")
+    rch = tc.from_frame({"thread_choice": tc.frame_value(
+        surface="circles", candidates=[{"kind": "thread", "ref": race, "title": "Bike chain"}],
+        landed={"kind": "thread", "ref": here, "title": "Paint colours", "provisional": False})})
+    rres = await tc.pick(pool, SimpleNamespace(entity_id=E, session_id="s-tc-r", recall_scope=None,
+                                               thread_id=here),
+                         {"thread": f"thread:{race}"}, rch, user_message="chain oil?")
+    ru = await write_turn_row(pool, E, "s-tc-r", "user", "chain oil?",
+                              tags={"source_context": ct.descriptor_for(here), "app_id": "circles"})
+    held = await pool.acquire()
+    try:
+        tx = held.transaction()
+        await tx.start()
+        await held.execute("UPDATE circles_threads SET deleted_at = now(), closed_at = COALESCE(closed_at, now())"
+                           " WHERE id = $1::uuid", race)
+        rtask = asyncio.ensure_future(tc.move_exchange(pool, E, rch, src=ct.descriptor_for(here),
+                                                       user_row_task=done(ru)))
+        await asyncio.sleep(1.0)
+        waited = not rtask.done()
+        await tx.commit()
+    finally:
+        await pool.release(held)
+    rmv = await rtask
+    rwhere = await pool.fetchval("SELECT metadata->'source_context'->>'ref' FROM entity_memory WHERE id = $1",
+                                 int(ru))
+    check("K ...deleted while the move runs: the move waits for the delete and files nothing there",
+          rres.get("status") == "ok" and waited and not rmv.get("moved")
+          and rwhere == str(ct.descriptor_for(here)["ref"]),
+          (rres.get("status"), waited, rmv, rwhere))
 
     print("I. pages")
     pid = await pool.fetchval("INSERT INTO projects (entity_id, name, status) VALUES ($1, 'Greenhouse', 'active')"

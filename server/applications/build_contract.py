@@ -245,7 +245,12 @@ COMMUNITY_ALLOWED_SCOPES = {
     "read:decision", "write:decision", "resolve:decision",
     "read:review", "write:review",
     # the app's own session / sandbox / appearance
-    "read:session", "write:session",
+    #
+    # write:session is NOT here and must not be: what it opens is the person's
+    # and the Host's, not the app's (starting and steering Host turns, the
+    # person's limits and thread allowances, connected agents' grants, outside
+    # MCP tokens). No store app has declared it.
+    "read:session",
     "read:workspace_files", "write:workspace_files",
     "write:appearance",
     # benign read-only system info (no host/platform reach)

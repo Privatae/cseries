@@ -96,8 +96,10 @@ p = choose(vm_online=False, desktops=[CAN], setting="vm")
 check("vm pinned, no runtime: refused, not sent to the desktop",
       p.place == "" and "as set" not in p.why and "Set to run on this Host's machine" in p.why, str(p))
 p = choose(vm_online=True, desktops=[CAN, CAN_B], repo_machine="desk-a", setting="desktop")
-check("desktop pinned: the repo's desktop first", p.place == DESKTOP and p.machine == "desk-a"
-      and not p.fallback, str(p))
+check("desktop pinned: the repo's desktop first; a 'no room' moves to the next desktop, never "
+      "to this Host's machine", p.place == DESKTOP and p.machine == "desk-a"
+      and p.fallback == DESKTOP and p.fallback_machine == "desk-b"
+      and all(pl == DESKTOP for pl, _m in p.alternates), str(p))
 p = choose(vm_online=True, desktops=[NOT_YET, NO_CODERS], setting="desktop")
 check("desktop pinned, none can take it: refused with the reasons, not run on this Host",
       p.place == "" and "Set to run on a desktop" in p.why

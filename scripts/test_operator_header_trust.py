@@ -258,7 +258,20 @@ circles._bridge_call = _bridge
 circles._audit = _noop
 circles._held_slip_for = _held
 circles._entity_id = lambda: 9003
-circles.brain_service.get_pool = lambda: object()
+
+
+class _AppsPool:
+    """The pool as the send's guard reads it: Circles installed as the
+    platform signed it (middleware.requires_first_party_app). Nothing else
+    is answered, as the bare object() before it answered nothing."""
+
+    async def fetchrow(self, sql, *args):
+        if "installed_applications" in sql and args and args[0] == "circles":
+            return {"provenance": "standard"}
+        raise AttributeError("this stand-in answers only the app's provenance")
+
+
+circles.brain_service.get_pool = lambda: _AppsPool()
 contacts.find_human_contact = _human
 contacts._pool = lambda: object()
 contacts.accept_request_service = _accept

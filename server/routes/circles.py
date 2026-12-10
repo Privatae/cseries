@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from server import brain_service, main as server_main, secret_cut
 
-from server.applications.middleware import requires_permission
+from server.applications.middleware import requires_first_party_app, requires_permission
 
 # Circles threads. The
 # rows, the descriptor and the two user acts live in the brain module; this
@@ -72,6 +72,16 @@ router = APIRouter(prefix="/api/circles", tags=["circles"])
 # GET /turns/{id}/stream is a read even though it tails a live turn.
 _READ = [Depends(requires_permission("read:circles"))]
 _WRITE = [Depends(requires_permission("write:circles"))]
+# A send, a nudge or a stop speaks as the person and starts, steers or stops a
+# Host turn: the platform's own apps only (middleware.requires_first_party_app).
+# A Host-built app may declare write:circles.
+_SEND = _WRITE + [Depends(requires_first_party_app("send messages as you or start a turn of your Host"))]
+_NUDGE = _WRITE + [Depends(requires_first_party_app("put words into a turn of your Host"))]
+_STOP = _WRITE + [Depends(requires_first_party_app("stop a turn of your Host"))]
+# Deleting a thread stops the reply still being written in it and the wake-ups
+# set in it (delete_circles_thread): it stops Host turns too.
+_DELETE_THREAD = _WRITE + [Depends(requires_first_party_app(
+    "delete one of your conversations or stop a turn of your Host"))]
 
 
 # ---- Audit log ----
@@ -1740,7 +1750,7 @@ async def patch_circles_thread(thread_id: str, request: Request) -> dict:
     return {"thread": thread}
 
 
-@router.delete("/threads/{thread_id}", dependencies=_WRITE)
+@router.delete("/threads/{thread_id}", dependencies=_DELETE_THREAD)
 async def delete_circles_thread(thread_id: str) -> dict:
     """Delete a thread: its messages and everything the Host learned in it
     leave the Host's memory (archived, not erased), what it retired elsewhere
@@ -2420,7 +2430,7 @@ async def put_thread_context(kind: str, thread_id: str, request: Request) -> dic
 
 # ---- Send message ----
 
-@router.post("/messages", dependencies=_WRITE)
+@router.post("/messages", dependencies=_SEND)
 async def send_message(request: Request) -> dict:
     """Persist + deliver a message. For self/entity-to-self the message
     is local; for DMs/entity/circle the bridge routes (and once the
@@ -3057,7 +3067,7 @@ async def _topic_for_send(body: dict, eid: int, peer: int, request_id: str) -> d
     return {"id": tid, "title": title}
 
 
-@router.post("/nudge", dependencies=_WRITE)
+@router.post("/nudge", dependencies=_NUDGE)
 async def nudge(request: Request) -> dict:
     """Real mid-stream influence, NOT Claude's /btw
     side-chat pattern.
@@ -3345,7 +3355,7 @@ async def turn_stream(turn_id: str, from_seq: int = 0):
     )
 
 
-@router.post("/turns/{turn_id}/cancel", dependencies=_WRITE)
+@router.post("/turns/{turn_id}/cancel", dependencies=_STOP)
 async def turn_cancel(turn_id: str) -> dict:
     """The stop button. Cancels the detached turn task; the teardown chain
     (registry → inner generator finally → runtime task → engine) takes the

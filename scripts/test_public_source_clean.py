@@ -107,7 +107,7 @@ def load_reserved_ids(path: str = RESERVED_IDS_FILE) -> tuple[int, ...] | None:
 # before it, so a name that merely ends in "eid" is not one. The plain words
 # (entity, subject, owner...) must stand alone: max_per_entity is a count.
 _ID_NAMES = (r"(?:(?<![A-Za-z0-9])(?:eids?|entity_ids?|host_id)"
-             r"|(?<![A-Za-z0-9_])(?:entity|grantee|subject|issuer|owner|peer))")
+             r"|(?<![A-Za-z0-9_])(?:entity|grantee|subject|issuer|owner|peer|voter))")
 # How a value follows one of those names: name=, name: (a type may stand
 # between), or a quoted name as a key, a subscript or an argument pair
 # ("eid": N, d["entity_id"] == N, environ["ENTITY_ID"] = "N",
@@ -126,7 +126,7 @@ _HANDLE = (r"(?:[A-Za-z_]\w*\.)*_*(?:[a-z][a-z0-9]*_)*(?-i:(?:[A-Z][a-z0-9]*)*(?
 def entity_id_pattern(ids: tuple[int, ...]) -> re.Pattern | None:
     """A reserved id where the text says it is a Host's: next to a label
     (entity_id=, Host #, host-), as the value of a name that holds one (eid=,
-    peer_entity_id:, grantee=, subject=, owner=, host_id=; a type may stand
+    peer_entity_id:, grantee=, subject=, owner=, voter=, host_id=; a type may stand
     between the name and the value; a quoted name may be a subscript or an
     argument pair: environ["ENTITY_ID"] = "<id>", setattr(x, "_entity_id", <id>)),
     or as the first argument after a database handle (approve_pairing(pool,
@@ -374,6 +374,7 @@ def self_test() -> list[str]:
         ("entity-id", "slip(issuer=%d, ops=())" % ids[1]), ("entity-id", "load(entity=%d)" % ids[2]),
         ("entity-id", "eids=[%d, 9001]" % ids[0]), ("entity-id", '{"my_entity_id": %d}' % ids[1]),
         ("entity-id", "from_eid, to_eid = 1, 2; peer = '%d'" % ids[2]),
+        ("entity-id", '{"ballot": "7", "voter": %d}' % ids[0]), ("entity-id", "vote(voter=%d, choice=1)" % ids[1]),
         # A handle that is numbered, tagged, prefixed or dotted.
         ("entity-id", "revoke(pool2, %d)" % ids[0]), ("entity-id", "await f(pool_c,%d, x)" % ids[1]),
         ("entity-id", "f(pool_, %d)" % ids[2]), ("entity-id", "go(admin_pool, %d)" % ids[0]),
@@ -408,7 +409,7 @@ def self_test() -> list[str]:
         "f(pool_size_max, 812)", "(connection_timeout, 47)", "f(dbl, 4711)", "f(pool, x, 812)",
         "max_per_entity: 47", "entity_count=812", "peers: 4711", "owners = 47", "subject_line = 812",
         "Reid=47", "rapid=4711", "entityid: 812", "eidetic = 47", "issuer_url: 812", "grantee_ok = 47",
-        "x.eid = n", "owner = other", "peer = None", "entity: <id>",
+        "x.eid = n", "owner = other", "peer = None", "entity: <id>", "voters: 47", "voter_count = 812",
         "(Whirlpool, 47)", "f(Spool(), 812)", "f(Pool(), x, 4711)", "f(pool_size(), 47)", "(Contents(), 812)",
         "rows[eid] = 4711", "('owners', 47)", "d['subject_line'] = 812",
         "entity 1023", "see DESIGN|-in-tree §2", "docs/DESIGN|-in-tree-2026-01-01.md",

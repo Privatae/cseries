@@ -1,0 +1,9 @@
+# An app may not start, steer or stop a Host turn: the send, nudge and stop
+# routes of the Workbench and Circles, the Index send, deleting a Circles
+# thread, and answering a decision asked in a conversation or wrapping a
+# platform change admit only the platform's own apps; so do minting and
+# revoking an outside agent's MCP token, the connected-agent revokes, and
+# proposing a decision answered in a conversation. A store or Host-built app is
+# refused whatever scopes it holds, and write:session is off the store
+# allowlist. Real token middleware and routers; stand-in pool and turns.
+test_apps_cannot_run_host_turns.py

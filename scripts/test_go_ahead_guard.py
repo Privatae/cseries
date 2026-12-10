@@ -2574,9 +2574,13 @@ _brs = open(os.path.join(APP_ROOT, "server/routes/brain.py")).read()
 # The route's whole body (to the next route): its docstring grew with the
 # server holding the words.
 _btn = _brs.split("async def brain_turn_nudge")[1].split("\n@router.")[0]
-check("5p: POST /api/brain/turns/{id}/nudge, under write:session, the words whole "
-      "(no 2,000 cut), 409 when ended",
-      '@router.post("/turns/{turn_id}/nudge", dependencies=[Depends(requires_permission("write:session"))])' in _brs
+# The decorator, to the function: the scope and the platform-app guard
+# (middleware.requires_first_party_app) both sit on it.
+_btn_deco = _brs.split('@router.post("/turns/{turn_id}/nudge"')[1].split("async def brain_turn_nudge")[0]
+check("5p: POST /api/brain/turns/{id}/nudge, under write:session and the platform's own "
+      "apps only, the words whole (no 2,000 cut), 409 when ended",
+      'requires_permission("write:session")' in _btn_deco
+      and "requires_first_party_app(" in _btn_deco
       and '.strip()[:2000]' not in _btn
       and '.get("text") or "").strip()' in _btn
       and "HTTPException(409" in _btn)

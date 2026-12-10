@@ -959,11 +959,13 @@ async def service_endpoint(pool, server: str, tunnel_port: int) -> Optional[str]
     return resolve_model_endpoint({"reported_ip": row["reported_ip"]}, int(tunnel_port))
 
 
-# The modes a Host other than the platform operator may dispatch (2026-10-02, when every
-# Host got mesh_harness_run). A Host puts no agent on a user's machine (no AI on
-# the machines): echo, git and worktree run a harness with a prompt, and the lab is
-# platform hardware. Checked in run_harness_op, before any grant is read, so the tool and
-# POST /harness/run hold it alike — the same reason the lab rate check lives there.
+# The modes a Host other than the platform operator may dispatch (every Host has
+# mesh_harness_run). Through this tool a Host puts no agent on a user's machine:
+# echo, git and worktree run a harness with a prompt, and the lab is platform
+# hardware. A coding run on a paired machine is mode 'coder', and only the
+# coding-placement lane starts one (run_coder_op). Checked in run_harness_op,
+# before any grant is read, so the tool and POST /harness/run hold it alike —
+# the same reason the lab rate check lives there.
 HOST_HARNESS_MODES = frozenset({"service"})
 
 
@@ -1018,6 +1020,213 @@ def host_mode_refusal(eid: int, mode: str) -> str:
     return (f"mode={mode!r} is not available to this Host: it builds a server on the user's "
             "machine with mode='service' only. Agent runs (echo, git, worktree) and the lab "
             "are the platform operator's.")
+
+
+# ── CODER MODE: a coding run on a paired machine (bastion 0.50.0 coders.go) ──
+#
+# This replaced the earlier rule that coding engines never run on a person's
+# machine: a paired machine whose owner turned on coder runs for
+# this Host may take them, and the Host places each coding job across this
+# Host's machine and those machines (applications/coding_placement).
+#
+# This is NOT run_harness_op. That one serves POST /harness/run and the
+# mesh_harness_run tool, which a model reaches, and it still refuses the
+# coding harness images and every mode but 'service' to a Host. Coder runs go
+# through run_coder_op only, which only the coding-placement lane calls, so a
+# model cannot start a coding engine on a person's machine by naming a mode.
+#
+# What guards a coder run, all of it unchanged on the machine:
+#   * the owner's switch and limits (`privatae-bastion coders on|set`): how
+#     many runs, how big, which engines, which image prefix;
+#   * the STANDING CODER GRANT on an anchored machine (coder_grant.go): this
+#     Host, these engines, at most this many, until this date, approved by the
+#     person once, never per run;
+#   * the run's walls: no network but the egress proxy, which refuses the
+#     machine, its LAN and every private range; the seccomp profile; its own
+#     uid; a deadline; the memory watchdog;
+#   * quarantine and suspension, checked here too before a run-up.
+# The machine says it would take a run-up by putting the `coders` capability
+# (and its room) on its beat to this Host; a run-up goes nowhere else.
+
+CODER_OPS = ("run-up", "run-down", "run-status")
+CODER_AUDIT_OP = "harness:coder"
+# The engines a coder run may name (client-go coders.go coderEngines).
+CODER_ENGINES = ("codex", "cursor", "grok", "claude-code", "opencode", "kimi",
+                 "antigravity", "workspace")
+_CODER_RUN_ID = re.compile(r"^[a-z0-9][a-z0-9-]{6,61}[a-z0-9]$")
+# <prefix>harness-<engine>@sha256:<digest>; the machine checks the prefix is
+# the one its owner allows (coderImageRefusal), this checks the shape.
+_CODER_IMAGE = re.compile(r"(^|/)harness-(?P<engine>[a-z0-9-]+)@sha256:[0-9a-f]{64}$")
+_CODER_CREDS_DIR = re.compile(r"^/home/privatae/\.[a-z0-9-]{1,32}$")
+_CODER_CRED_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_CODER_CAP = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+_CODER_CREDS_MAX = 1 << 20
+# run-up pulls the image and waits for /health (the machine's own limits:
+# coderPullTimeout 10 min + coderStartWait 60 s); the rest are reads or a stop.
+CODER_WAIT_S = {"run-up": 12 * 60.0, "run-down": 120.0, "run-status": 30.0}
+
+
+def coder_spec_refusal(coder_op: str, *, run_id: str = "", engine: str = "", image: str = "",
+                       uid: int = 0, creds_dir: str = "", creds=None, control_cap: str = "",
+                       max_minutes: int = 0) -> str:
+    """'' when the machine would take this request's shape, else why not: the
+    machine's own checks (coders.go coderSpecRefusal / validateCoderUp),
+    mirrored so a request it would refuse never leaves this Host."""
+    if coder_op not in CODER_OPS:
+        return "coder_op must be run-up, run-down or run-status"
+    if coder_op == "run-status":
+        return ""
+    if not _CODER_RUN_ID.fullmatch(run_id or ""):
+        return ("run_id must be 8-63 of a-z, 0-9 and '-', starting and ending with a "
+                "letter or digit")
+    if coder_op == "run-down":
+        return ""
+    if engine not in CODER_ENGINES:
+        return "engine must be one of " + ", ".join(CODER_ENGINES)
+    m = _CODER_IMAGE.search(image or "")
+    if not m or m.group("engine") != engine:
+        return f"image must be <prefix>harness-{engine}@sha256:<digest>"
+    if isinstance(uid, bool) or not isinstance(uid, int) or not 10001 <= uid <= 10099:
+        return "uid must be the engine's own uid (10001-10099)"
+    if not _CODER_CREDS_DIR.fullmatch(creds_dir or ""):
+        return "creds_dir must be /home/privatae/.<name>"
+    total = 0
+    for name, body in (creds or {}).items():
+        if not isinstance(name, str) or not isinstance(body, str) \
+                or not _CODER_CRED_NAME.fullmatch(name) or name in (".", ".."):
+            return "a creds file name is not a plain file name"
+        total += len(name) + len(body)
+    if total > _CODER_CREDS_MAX:
+        return "creds exceed 1 MiB"
+    if not _CODER_CAP.fullmatch(control_cap or ""):
+        return "control_cap must be 32-128 of A-Z, a-z, 0-9, '_' and '-'"
+    if max_minutes and not 1 <= int(max_minutes) <= 1440:
+        return "max_minutes must be 1-1440"
+    return ""
+
+
+async def paired_beat(pool, eid: int, server: str):
+    """(token_id, capabilities list) of `server`'s latest beat among THIS
+    Host's live bastion pairings, or None when it is not one of them."""
+    row = await pool.fetchrow(
+        "SELECT h.token_id, h.capabilities FROM network_bastion_heartbeat h "
+        "JOIN mcp_client_tokens t ON t.id = h.token_id "
+        "WHERE h.hostname = $1 AND t.entity_id = $2 AND t.operator_kind = 'bastion' "
+        "AND t.revoked_at IS NULL ORDER BY h.last_seen_at DESC LIMIT 1",
+        (server or "").strip(), int(eid))
+    if not row:
+        return None
+    caps = row["capabilities"]
+    if isinstance(caps, str):
+        try:
+            caps = json.loads(caps)
+        except ValueError:
+            caps = []
+    return row["token_id"], (caps if isinstance(caps, list) else [])
+
+
+async def live_pairings_named(pool, eid: int, server: str) -> int:
+    """How many of THIS Host's live bastion pairings beat within the online
+    window reporting `server` as their name, case-insensitively (placement
+    compares names that way)."""
+    from server.network.topology import ONLINE_WINDOW_SECONDS
+    n = await pool.fetchval(
+        "SELECT count(DISTINCT h.token_id) FROM network_bastion_heartbeat h "
+        "JOIN mcp_client_tokens t ON t.id = h.token_id "
+        "WHERE lower(h.hostname) = lower($1) AND t.entity_id = $2 "
+        "AND t.operator_kind = 'bastion' AND t.revoked_at IS NULL "
+        "AND h.last_seen_at > now() - make_interval(secs => $3)",
+        (server or "").strip(), int(eid), float(ONLINE_WINDOW_SECONDS))
+    return int(n or 0)
+
+
+async def run_coder_op(pool, eid: int, server: str, coder_op: str, *,
+                       run_id: str = "", engine: str = "", image: str = "", uid: int = 0,
+                       creds_dir: str = "", creds=None, control_cap: str = "",
+                       max_minutes: int = 0, pull=None) -> dict:
+    """One coder-mode verb on a paired machine: run-up (start one sealed
+    coding run), run-down (stop it, with what it used) or run-status (this
+    Host's runs there). Returns {server, exit, result}; a machine with no room
+    answers run-up with exit 0 and result {started: false, reason: "full"},
+    a capacity answer the caller moves on from, never a refusal.
+
+    Raises nac_mgmt.MgmtError for a request the machine would refuse (400), a
+    machine that is not this Host's, offers no coding runs to it, or is held
+    (403/404), and no worker or no answer (502/504). Every verb is audited as
+    harness:coder. No per-run approval: the machine holds the person's
+    standing coder grant."""
+    from server.network import nac_mgmt
+    server = (server or "").strip()
+    coder_op = (coder_op or "").strip().lower()
+    if not server:
+        raise nac_mgmt.MgmtError(400, "server required")
+    why = coder_spec_refusal(coder_op, run_id=run_id, engine=engine, image=image, uid=uid,
+                             creds_dir=creds_dir, creds=creds, control_cap=control_cap,
+                             max_minutes=max_minutes)
+    if why:
+        raise nac_mgmt.MgmtError(400, why)
+    beat = await paired_beat(pool, eid, server)
+    if beat is None:
+        raise nac_mgmt.MgmtError(404, f"'{server}' is not a machine paired to this Host")
+    token_id, caps = beat
+    # The name is what a bastion reports on its beat. When more than one of
+    # this Host's live pairings reports it, the name does not say which
+    # machine the verb (and a run-up's credentials) would reach: refused, as
+    # placement (coding_placement.paired_desktops) never offers such a name.
+    if await live_pairings_named(pool, eid, server) > 1:
+        await nac_mgmt.audit_mgmt(pool, eid, server, CODER_AUDIT_OP, exit_code=126,
+                                  decision="denied-name-ambiguous")
+        raise nac_mgmt.MgmtError(
+            409, f"more than one machine paired to this Host reports the name '{server}', so "
+                 "it does not say which one to use: unpair the one that should not have it")
+    if coder_op == "run-up":
+        # Both holds fail closed: a list that cannot be read holds every machine
+        # (QuarantineUnreadable, SuspendUnreadable), and the refusal is audited.
+        quarantined = await nac_mgmt.load_quarantined(pool)
+        suspended = await nac_mgmt.load_suspended_servers(pool)
+        why = ("server is quarantined" if server in quarantined
+               else nac_mgmt.suspended_reason(suspended) if server in suspended else "")
+        if why:
+            await nac_mgmt.audit_mgmt(pool, eid, server, CODER_AUDIT_OP, exit_code=126,
+                                      decision="denied-held")
+            raise nac_mgmt.MgmtError(403, f"a coding run on '{server}' is not permitted — {why}")
+        if "coders" not in caps:
+            await nac_mgmt.audit_mgmt(pool, eid, server, CODER_AUDIT_OP, exit_code=126,
+                                      decision="denied-not-offered")
+            raise nac_mgmt.MgmtError(
+                403, f"'{server}' does not offer coding runs to this Host: its owner has not "
+                     "turned them on for it, or the machine cannot run them now")
+    spec = {"harness_id": f"coder-{run_id or 'status'}", "mode": "coder", "coder_op": coder_op,
+            "run_id": run_id or ""}
+    if coder_op == "run-up":
+        spec.update({"engine": engine, "image": image, "uid": int(uid),
+                     "creds_dir": creds_dir, "creds": dict(creds or {}),
+                     "control_cap": control_cap, "max_minutes": int(max_minutes or 0)})
+        if pull:
+            spec["pull"] = pull
+    relay = get_harness_relay()
+    if relay.worker_count(token_id) == 0:
+        raise nac_mgmt.MgmtError(502, f"no harness worker connected for '{server}'")
+    wait_s = CODER_WAIT_S[coder_op]
+    try:
+        res = await relay.dispatch(token_id, spec, timeout=wait_s)
+    except HarnessRunStopped as e:
+        await nac_mgmt.audit_mgmt(pool, eid, server, CODER_AUDIT_OP, exit_code=None,
+                                  decision=f"{coder_op}-stopped-waiting-{e.why}")
+        raise nac_mgmt.MgmtError(504, harness_stopped_text(
+            e, server, {"max_minutes": round(wait_s / 60)}, wait_s))
+    if res is None:
+        raise nac_mgmt.MgmtError(502, f"no harness worker on '{server}' took the {coder_op} "
+                                      f"within {int(wait_s)} s, so it was not sent")
+    result_json, _logbuf, code = res
+    try:
+        result = json.loads(result_json.decode("utf-8", "replace")) if result_json else {}
+    except ValueError:
+        result = {"raw": result_json.decode("utf-8", "replace")}
+    full = isinstance(result, dict) and result.get("reason") == "full"
+    await nac_mgmt.audit_mgmt(pool, eid, server, CODER_AUDIT_OP, exit_code=code,
+                              decision=f"{coder_op}-full" if full else coder_op)
+    return {"server": server, "exit": code, "result": result}
 
 
 async def run_harness_op(pool, eid: int, server: str, harness_id: str, *,
@@ -1099,7 +1308,8 @@ async def run_harness_op(pool, eid: int, server: str, harness_id: str, *,
                      "server from another image")
     # The same rule for every job mode: a host may run any of its sandboxes on the
     # user's own bastions, but not the coding harnesses, which run only as the Host's
-    # coding jobs in its own runtime. The one exception is the lab,
+    # coding jobs: in its own runtime, or as a coder run on a paired machine whose
+    # owner turned coder runs on (run_coder_op, never this function). The one exception is the lab,
     # which is platform hardware: mode='lab' is answered only by a lab machine (the
     # box checks its own lab marker), so this also holds for a grant already
     # approved with 'image:*'.
@@ -1140,7 +1350,7 @@ async def run_harness_op(pool, eid: int, server: str, harness_id: str, *,
         await nac_mgmt.audit_mgmt(pool, eid, server, nac_mgmt.HARNESS_RUN_OP, exit_code=126,
                                   decision="denied-user" if denied is not None else "denied-pod")
         reason = ("server is quarantined" if server in quarantined
-                  else "server is suspended" if server in suspended
+                  else nac_mgmt.suspended_reason(suspended) if server in suspended
                   else nac_mgmt.deny_reason(denied) if denied is not None
                   else f"no signed grant for {nac_mgmt.HARNESS_RUN_OP}"
                        + (f" + {want}" if nac_mgmt._needs_image(image, mode) else "")

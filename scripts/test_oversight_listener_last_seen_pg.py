@@ -39,7 +39,9 @@ replies played by a fake that serves one day-file:
      day's `day_open` list or a new opened/changed line names it; a day_open
      list also clears a close mark a lost re-open left, and never re-opens a
      row a person resolved;
- 12. no move on a pass where a write failed.
+ 12. no move on a pass where a write failed;
+ 13. the refresh can read one machine's open rows through an index
+     (migrations/v260) instead of scanning the table.
 
 Needs a test server (TEST_PG_DSN / PEER_TEST_DSN / TEST_DSN), else a throwaway
 cseries-postgres through docker.
@@ -451,6 +453,29 @@ async def run(dsn):
             await ingest(pool, box, beat(now() - dt.timedelta(seconds=10)))
         check("12 no move on a pass where a write failed",
               (await row(pool, fp_open))["last_seen"] == frozen, await row(pool, fp_open))
+
+        # 13. the refresh finds one machine's open rows through an index, not
+        # a scan of the whole table (the table is small here, so a scan is
+        # switched off to ask whether the index can serve the statement).
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL enable_seqscan = off")
+                plan = "\n".join(r[0] for r in await conn.fetch(
+                    "EXPLAIN " + ov._REFRESH_LISTENER_SQL, BOX, now(), ["x"], ["high"]))
+        check("13 the listener refresh reads the machine index on open rows",
+              "oversight_findings_machine_open_idx" in plan, plan)
+        # ...and so do an agent's reads of one machine (server/agent_access/
+        # reads.py: its open findings by severity, and its baseline delta).
+        from server.agent_access import reads as _reads
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL enable_seqscan = off")
+                plans = {}
+                for name, sql, args in (("open", _reads._OPEN_SQL, (BOX,)),
+                                        ("delta", _reads._DELTA_SQL, (BOX, "x%"))):
+                    plans[name] = "\n".join(r[0] for r in await conn.fetch("EXPLAIN " + sql, *args))
+        check("13 an agent's reads of one machine use the machine index too",
+              all("oversight_findings_machine_open_idx" in p for p in plans.values()), plans)
     finally:
         await pool.close()
 

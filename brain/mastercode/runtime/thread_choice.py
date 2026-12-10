@@ -243,14 +243,27 @@ async def _thread_title(pool, entity_id: int, kind: str, ref: str) -> str:
         return ""
 
 
-async def _open(conn, entity_id: int, kind: str, ref: str) -> bool:
+async def _state(conn, entity_id: int, kind: str, ref: str, *, lock: bool = False) -> Optional[str]:
+    """Whether the picked place can take the exchange: 'open'; 'closed' for a
+    topic the person closed, which the move opens again (a pick runs only in
+    a turn from the person's own words, and their words may reopen a closed
+    topic, as land_topic does); None for a deleted topic or an archived page,
+    which never take it. `lock` holds the topic's row for the move's
+    transaction."""
     if kind == "project":
-        return bool(await conn.fetchval(
+        return "open" if await conn.fetchval(
             "SELECT 1 FROM projects WHERE id = $1 AND entity_id = $2 AND status <> 'archived'",
-            int(ref), entity_id))
-    return bool(await conn.fetchval(
-        "SELECT 1 FROM circles_threads WHERE id = $1::uuid AND entity_id = $2 AND deleted_at IS NULL",
-        str(ref), entity_id))
+            int(ref), entity_id) else None
+    row = await conn.fetchrow(
+        "SELECT closed_at FROM circles_threads WHERE id = $1::uuid AND entity_id = $2 AND deleted_at IS NULL"
+        + (" FOR NO KEY UPDATE" if lock else ""), str(ref), entity_id)
+    if row is None:
+        return None
+    return "closed" if row["closed_at"] is not None else "open"
+
+
+def _gone_words(kind: str) -> str:
+    return "archived" if kind == "project" else "deleted"
 
 
 async def _context_of(pool, entity_id: int, session_id: str, scope: dict, query: str) -> dict:
@@ -318,8 +331,10 @@ async def pick(pool, sess, args: Any, choice: Choice, *, user_message: str = "")
     if named not in choice.keys():
         return {"status": "error", "result": f"{named!r} is not one of the threads listed in this turn's frame"}
     kind, _, ref = named.partition(":")
-    if not await _open(pool, sess.entity_id, kind, ref):
-        return {"status": "error", "result": f"{named} was closed or deleted meanwhile; the message stays where it landed"}
+    state = await _state(pool, sess.entity_id, kind, ref)
+    if state is None:
+        return {"status": "error",
+                "result": f"{named} was {_gone_words(kind)} meanwhile; the message stays where it landed"}
     title = await _thread_title(pool, sess.entity_id, kind, ref)
     choice.answered = True
     choice.picked = {"kind": kind, "ref": ref, "title": title, "new": False, "reason": reason}
@@ -340,10 +355,14 @@ async def pick(pool, sess, args: Any, choice: Choice, *, user_message: str = "")
     except Exception as e:  # noqa: BLE001
         log.debug("thread choice: turn scope not moved: %s", e)
     ctx = await _context_of(pool, sess.entity_id, sess.session_id, scope, user_message)
+    note = "This exchange is filed there when the turn ends."
+    if state == "closed":
+        note += (" The person had closed that thread; filing their message there opens it again, "
+                 "as writing in it themselves would.")
     return {"status": "ok", "result": {
-        "moved_to": {"thread": named, "title": title},
-        "note": ("This exchange is filed there when the turn ends. Below is that thread's state, its "
-                 "last messages and the memory you hold there: answer from them."),
+        "moved_to": {"thread": named, "title": title, **({"reopens": True} if state == "closed" else {})},
+        "note": note + (" Below is that thread's state, its last messages and the memory you hold there: "
+                        "answer from them."),
         **ctx}}
 
 
@@ -533,7 +552,9 @@ async def move_exchange(pool, entity_id: int, choice: Choice, *, src: dict, user
     """File the turn's exchange where the Host picked (choice.picked), in one
     transaction: the person's message row moves, with the words they sent
     into the turn (turn_rows); a new thread is made when the Host asked for
-    one; a marker in the chosen thread says it was picked and why; the place
+    one; a topic the person closed is opened again (the message is their own
+    words; a deleted one takes nothing and the turn stays); a marker in the
+    chosen thread says it was picked and why; the place
     it left keeps a marker and the rows learned from the message follow it
     (_carry_learned), or, when it was a new topic made only for this message,
     is folded into the chosen thread (merged_into) with every row it held.
@@ -614,9 +635,17 @@ async def _move(pool, entity_id: int, choice: Choice, *, src: dict, user_row_tas
                     kind, ref, title = "thread", str(row["id"]), row.get("title") or picked["title"]
                 else:
                     kind, ref, title = picked["kind"], str(picked["ref"]), picked.get("title") or ""
-                    if not await _open(conn, entity_id, kind, ref):
-                        log.info("thread choice: %s:%s closed meanwhile; the turn stays", kind, ref)
+                    state = await _state(conn, entity_id, kind, ref, lock=True)
+                    if state is None:
+                        log.info("thread choice: %s:%s %s meanwhile; the turn stays", kind, ref,
+                                 _gone_words(kind))
                         return out
+                    if state == "closed":
+                        # The person's own words go there: the topic is open
+                        # again (land_topic, for a send the person aimed).
+                        await conn.execute(
+                            "UPDATE circles_threads SET closed_at = NULL WHERE id = $1::uuid AND entity_id = $2",
+                            ref, entity_id)
                 dst = _scope_of(kind, ref)
                 ids = [int(rid)] + await turn_rows(conn, entity_id, int(rid), src)
                 res = await conn.fetch(

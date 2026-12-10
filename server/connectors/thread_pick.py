@@ -1493,17 +1493,6 @@ async def place_index(pool, entity_id: int, message: str, pages: list, *,
 
 # ── nets ─────────────────────────────────────────────────────────────────────
 
-async def clear_topic_for(pool, entity_id: int, message: str) -> Optional[str]:
-    """The live topic `message` clearly belongs to (clear_match over
-    topic_scores, the rule's first step), as a thread id, or None. No model
-    call: the net under a send that names no thread (brain_service), which
-    otherwise starts a topic of its own."""
-    scores = await topic_scores(pool, entity_id, message)
-    live = set((await _topic_scopes(pool, entity_id, [k for k, _ in scores])).keys())
-    join = clear_match(scores, live)
-    return join.split(":", 1)[1] if join and join.startswith("thread:") else None
-
-
 async def related_topics(pool, entity_id: int, message: str, *, thread_id: Optional[str]) -> tuple:
     """The topics the search finds for `message` besides the one it goes to
     (`thread_id`), as one-line pointers: what the turn's frame names when the

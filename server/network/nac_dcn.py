@@ -32,7 +32,7 @@ from typing import Any, Optional
 
 from server.network.nac_mgmt import (
     MgmtError, _grant_expired, _verify_grant, audit_mgmt, get_mgmt_relay,
-    load_quarantined, load_suspended_servers,
+    load_quarantined, load_suspended_servers, suspended_reason,
 )
 
 log = logging.getLogger("cseries.dcn")
@@ -748,7 +748,7 @@ def dcn_decision(grant: Optional[dict], op: str,
         if quarantined and server in quarantined:
             return False, "server is quarantined"
         if suspended and server in suspended:
-            return False, "server is suspended"
+            return False, suspended_reason(suspended)
     if op not in (terms.get("mask") or []):
         return False, f"op '{op}' not in the store's granted mask"
     return True, "granted"

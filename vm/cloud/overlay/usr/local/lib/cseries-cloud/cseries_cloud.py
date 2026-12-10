@@ -10,6 +10,7 @@ this in a temporary directory.
 """
 
 import base64
+import datetime
 import hashlib
 import ipaddress
 import json
@@ -19,6 +20,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -55,12 +57,20 @@ DEFAULT_HEARTBEAT_URL = "https://api.privatae.ai/api/machines/heartbeat"
 DEFAULT_ACME_SERVER = "https://acme-v02.api.letsencrypt.org/directory"
 DEFAULT_ACME_EMAIL = "info@privatae.ai"
 DEFAULT_REBOOT_WINDOW = "04:00"
-# The first bastion release that reads the pairing token from `pair -`'s
-# standard input (0.53.2), so the token is in no process's command line (any
-# account on the box can read those) and in no log line; it also carries
-# `switch` (0.53.1 was the first), which the box needs to turn families off.
+# The oldest bastion this release works with. 0.53.2 was the first that reads
+# the pairing token from `pair -`'s standard input, so the token is in no
+# process's command line (any account on the box can read those) and in no
+# log line, and 0.53.1 the first with `switch`, which the box needs to turn
+# families off. 0.64.0 rebuilds a pairing whose Host stops answering its
+# heartbeats and names the account and program holding an open port, which
+# the Oversight view shows. The box's updater replaces its bastion only when
+# it is below this floor, and only in the run that installs a new release (a
+# release already current skips that step). A Host connected to the network
+# can also move it to a published version (server/network/bastion_autoupdate.py).
+# A floor above the published bastion leaves the bastion as it is and records
+# the error in update.json.
 # The same floor as the cseries command's (packages/cseries/release.json).
-BASTION_MIN_VERSION = "0.53.2"
+BASTION_MIN_VERSION = "0.64.0"
 
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_SIG_BYTES = 4096
@@ -172,7 +182,7 @@ def zone_host(cfg):
 BOOTSTRAP_KEYS = frozenset({
     "name", "address_id", "zone", "machine_id", "acme_dns", "acme_email", "acme_server", "heartbeat_url",
     "release_base", "images", "image_archive", "overlay_archive", "bastion_binary",
-    "reboot_window", "setup_code", "vault",
+    "reboot_window", "setup_code", "vault", "earlier_certs",
 })
 
 
@@ -291,6 +301,7 @@ def validate_bootstrap(raw):
     if not isinstance(v, bool):
         raise CloudError("vault must be true or false")
     cfg["vault"] = v
+    cfg["earlier_certs"] = validate_earlier_certs(raw.get("earlier_certs", []))
     return cfg
 
 
@@ -338,6 +349,12 @@ class Paths:
 
     def acme_dns_json(self):
         return os.path.join(self.etc, "acme-dns.json")
+
+    def earlier_certs(self):
+        return os.path.join(self.etc, "earlier-certs.json")
+
+    def revocations(self):
+        return os.path.join(self.state, "revocations.json")
 
     def setup_code(self):
         return os.path.join(self.etc, "setup-code")
@@ -1097,3 +1114,327 @@ def public_key_b64(key):
 
 def sign_heartbeat(key, machine_id, ts, body):
     return base64.b64encode(key.sign(heartbeat_statement(machine_id, ts, body))).decode("ascii")
+
+
+# ── an earlier install's certificates ───────────────────────────────────────
+#
+# A machine the provisioner reinstalls comes up with a new ACME account and
+# new keys, and the earlier install's certificates stay valid until they
+# expire: whoever held that install may hold their keys. Let's Encrypt revokes
+# a certificate for the account that was issued it, for the certificate's own
+# key, or for another account that has shown control of every name in it, and
+# then records the reason as cessationOfOperation (letsencrypt.org/docs/
+# revoking). The earlier account key and the certificate keys were on the old
+# install; the new install's account has just shown control of the same names
+# when its own first certificate was issued. So the provisioner names the
+# earlier install's still-valid certificates in bootstrap.json
+# (earlier_certs: the standard base64 of each certificate's DER, as
+# Certificate Transparency gives it), bootstrap keeps them in
+# earlier-certs.json, and cseries-cert, after a run in which lego succeeded,
+# asks for each to be revoked with RFC 8555 section 7.6 revokeCert, signed
+# with this machine's own account key (kid: its account URI).
+#
+# Each certificate's outcome is kept in revocations.json, keyed by the SHA-256
+# of its DER: revoked, already_revoked, expired, current (the certificate
+# this machine serves, never revoked), not_covered (a name in it that this
+# machine's own certificate does not cover, so its account has not shown
+# control of it), unreadable, or failed (tried again at the next run until it
+# expires). Bootstrap's result carries the list (revocation_report), so the
+# provisioner learns which were revoked. Nothing here stops the machine: a
+# failure is logged and kept, and the certificate job's exit is lego's.
+
+EARLIER_CERTS_MAX = 50
+EARLIER_CERT_MAX_BYTES = 16 * 1024
+# RFC 5280 CRLReason cessationOfOperation, the reason Let's Encrypt records for
+# a revocation by an account that did not order the certificate.
+REVOKE_REASON = 5
+REVOCATION_FINAL = frozenset({"revoked", "already_revoked", "expired", "current", "not_covered",
+                              "unreadable"})
+ACME_TIMEOUT_S = 30
+ACME_MAX_BYTES = 64 * 1024
+# The most one run spends asking for revocations. Bootstrap gives
+# cseries-cert 900 s and lego 600 of them; past this the rest stay failed and
+# are asked for at the next run.
+REVOKE_BUDGET_S = 120
+
+
+class AcmeUnavailable(OSError):
+    """The ACME server answered but takes no requests now: rate limited
+    (429) or a server error (5xx). The run asks for nothing more."""
+
+
+def validate_earlier_certs(value):
+    """bootstrap.json's earlier_certs: a list of at most EARLIER_CERTS_MAX
+    strings, each the standard base64 of a DER certificate. Returned as given,
+    without repeats; parsed later, when they are revoked."""
+    if not isinstance(value, list) or len(value) > EARLIER_CERTS_MAX:
+        raise CloudError(f"earlier_certs must be a list of at most {EARLIER_CERTS_MAX} certificates")
+    out = []
+    for i, item in enumerate(value):
+        try:
+            if not isinstance(item, str):
+                raise ValueError
+            der = base64.b64decode(item, validate=True)
+        except ValueError:
+            raise CloudError(f"earlier_certs[{i}] is not base64") from None
+        # A DER certificate is one SEQUENCE: 0x30 first.
+        if not der or der[0] != 0x30 or len(der) > EARLIER_CERT_MAX_BYTES:
+            raise CloudError(f"earlier_certs[{i}] is not a DER certificate of at most "
+                             f"{EARLIER_CERT_MAX_BYTES} bytes")
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def lego_account(lego_dir, acme_server, label):
+    """(account URI, key path) of the account lego keeps in lego_dir for
+    acme_server under label (the --email cseries-cert passes), or (None,
+    None): <lego_dir>/accounts/<server host, ':' as '_'>/<label>/account.json
+    and keys/<label>.key, lego's own layout."""
+    host = (urllib.parse.urlsplit(acme_server).netloc or "").replace(":", "_")
+    if not host or "/" in label or label.startswith("."):
+        return None, None
+    user = os.path.join(lego_dir, "accounts", host, label)
+    doc = read_json(os.path.join(user, "account.json"), {})
+    reg = doc.get("registration") if isinstance(doc, dict) else None
+    uri = reg.get("uri") if isinstance(reg, dict) else None
+    key = os.path.join(user, "keys", label + ".key")
+    if not isinstance(uri, str) or not uri.startswith("https://") or not os.path.isfile(key):
+        return None, None
+    return uri, key
+
+
+def _b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _urllib_send(method, url, body=None, headers=None):
+    """(status, headers, body bytes) of one request; an HTTP error status is
+    an answer, not an exception. OSError when nothing answered."""
+    if urllib.parse.urlsplit(url).scheme != "https":
+        raise OSError(f"refusing a non-https ACME URL {url!r}")
+    req = urllib.request.Request(url, data=body, method=method,
+                                 headers={"User-Agent": USER_AGENT, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=ACME_TIMEOUT_S) as r:
+            return r.status, dict(r.headers), r.read(ACME_MAX_BYTES)
+    except urllib.error.HTTPError as e:
+        try:
+            data = e.read(ACME_MAX_BYTES)
+        finally:
+            e.close()
+        return e.code, dict(e.headers or {}), data
+
+
+def _header(headers, name):
+    for k, v in (headers or {}).items():
+        if k.lower() == name.lower():
+            return v
+    return None
+
+
+class AcmeRevoker:
+    """revokeCert (RFC 8555 section 7.6) as the account at account_uri,
+    whose P-256 key is `key`. send(method, url, body, headers) -> (status,
+    headers, body) is the transport, urllib unless a test gives its own."""
+
+    def __init__(self, directory_url, account_uri, key, send=None):
+        self.directory_url = directory_url
+        self.account_uri = account_uri
+        self.key = key
+        self.send = send or _urllib_send
+        self._directory = None
+        self._nonce = None
+
+    def _dir(self):
+        if self._directory is None:
+            status, _h, body = self.send("GET", self.directory_url)
+            if status != 200:
+                raise OSError(f"the ACME directory answered {status}")
+            d = json.loads(body)
+            if not isinstance(d, dict) or not isinstance(d.get("revokeCert"), str) \
+                    or not isinstance(d.get("newNonce"), str):
+                raise OSError("the ACME directory names no revokeCert or newNonce")
+            self._directory = d
+        return self._directory
+
+    def _take_nonce(self):
+        if self._nonce:
+            n, self._nonce = self._nonce, None
+            return n
+        _status, headers, _b = self.send("HEAD", self._dir()["newNonce"])
+        n = _header(headers, "Replay-Nonce")
+        if not n:
+            raise OSError("the ACME server gave no nonce")
+        return n
+
+    def _jws(self, url, nonce, payload):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+        protected = _b64url(json.dumps({"alg": "ES256", "kid": self.account_uri, "nonce": nonce,
+                                        "url": url}, separators=(",", ":"), sort_keys=True).encode())
+        body = _b64url(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode())
+        r, s = decode_dss_signature(self.key.sign(f"{protected}.{body}".encode("ascii"),
+                                                  ec.ECDSA(hashes.SHA256())))
+        return json.dumps({"protected": protected, "payload": body,
+                           "signature": _b64url(r.to_bytes(32, "big") + s.to_bytes(32, "big"))}).encode()
+
+    def revoke(self, der, reason=REVOKE_REASON):
+        """(outcome, detail): revoked, already_revoked or failed. OSError
+        when the ACME server cannot be reached at all, AcmeUnavailable when
+        it is rate limiting or failing."""
+        url = self._dir()["revokeCert"]
+        payload = {"certificate": _b64url(der), "reason": reason}
+        last = None
+        for _attempt in range(3):
+            status, headers, body = self.send("POST", url, self._jws(url, self._take_nonce(), payload),
+                                              {"Content-Type": "application/jose+json"})
+            self._nonce = _header(headers, "Replay-Nonce")
+            if status == 200:
+                return "revoked", None
+            try:
+                prob = json.loads(body) if body else {}
+            except ValueError:
+                prob = {}
+            kind = str(prob.get("type", "")) if isinstance(prob, dict) else ""
+            detail = str(prob.get("detail", "")) if isinstance(prob, dict) else ""
+            if kind.endswith(":alreadyRevoked"):
+                return "already_revoked", None
+            last = f"HTTP {status} {kind or 'no problem type'}: {detail}"[:300]
+            if status == 429 or status >= 500:
+                raise AcmeUnavailable(last)
+            if not kind.endswith(":badNonce"):
+                break
+        return "failed", last
+
+
+def _cert_facts(der):
+    """(names, spki DER, not_after as epoch seconds) of a DER certificate.
+    ValueError when it is not one."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    cert = x509.load_der_x509_certificate(der)
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        names = {n.lower().rstrip(".") for n in san.get_values_for_type(x509.DNSName)}
+    except x509.ExtensionNotFound:
+        names = set()
+    spki = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    after = getattr(cert, "not_valid_after_utc", None)  # cryptography 42 and later
+    if after is None:
+        after = cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+    return names, spki, after.timestamp()
+
+
+def _pem_der(pem_bytes):
+    """The first certificate of a PEM file (lego's .crt holds the leaf first)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding
+    return x509.load_pem_x509_certificate(pem_bytes).public_bytes(Encoding.DER)
+
+
+def revoke_earlier(paths, cfg, lego_dir, own_crt, send=None, now=None, log=None, clock=None):
+    """Ask for each certificate earlier-certs.json names to be revoked, as
+    above, and keep each one's outcome in revocations.json. Returns that
+    record ({} when there is nothing to revoke). Never raises for a
+    certificate or the ACME server: each outcome is kept instead. Once the
+    server does not answer, rate limits or fails, or the run has spent
+    REVOKE_BUDGET_S, it asks for nothing more: the rest are failed (not
+    tried) and asked for at the next run."""
+    log = log or (lambda _m: None)
+    listed = (read_json(paths.earlier_certs(), {}) or {}).get("certs") or []
+    if not listed:
+        return {}
+    record = read_json(paths.revocations(), {}) or {}
+    now = time.time() if now is None else now
+    todo = []
+    for b64 in listed:
+        try:
+            der = base64.b64decode(b64, validate=True)
+        except (ValueError, TypeError):
+            continue
+        h = sha256_hex(der)
+        if (record.get(h) or {}).get("outcome") not in REVOCATION_FINAL:
+            todo.append((h, der))
+    if not todo:
+        return record
+
+    def keep(h, outcome, detail=None):
+        record[h] = {"outcome": outcome, "detail": detail,
+                     "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}
+        log(f"earlier certificate {h[:16]}: {outcome}" + (f" ({detail})" if detail else ""))
+
+    try:
+        with open(own_crt, "rb") as f:
+            own_der = _pem_der(f.read())
+        own_names, own_spki, _after = _cert_facts(own_der)
+    except (OSError, ValueError) as e:
+        for h, _der in todo:
+            keep(h, "failed", f"this machine's own certificate could not be read: {e}"[:300])
+        write_json(paths.revocations(), record, 0o600)
+        return record
+
+    revoker = None
+    uri, key_path = lego_account(lego_dir, cfg["acme_server"], cfg["acme_email"])
+    clock = clock or time.monotonic
+    start, stop = clock(), None
+    for h, der in todo:
+        try:
+            names, spki, after = _cert_facts(der)
+        except ValueError:
+            keep(h, "unreadable")
+            continue
+        if after <= now:
+            keep(h, "expired")
+        elif der == own_der or spki == own_spki:
+            keep(h, "current")
+        elif not names or not names <= own_names:
+            keep(h, "not_covered", ", ".join(sorted(names - own_names))[:300] or "no DNS names")
+        elif uri is None:
+            keep(h, "failed", "this machine has no ACME account in lego's folder")
+        elif stop is None and clock() - start > REVOKE_BUDGET_S:
+            stop = f"this run's {REVOKE_BUDGET_S} s for revocations is spent"
+            keep(h, "failed", f"not tried: {stop}")
+        elif stop is not None:
+            keep(h, "failed", f"not tried: {stop}"[:300])
+        else:
+            try:
+                if revoker is None:
+                    from cryptography.hazmat.primitives import serialization
+                    from cryptography.hazmat.primitives.asymmetric import ec
+                    with open(key_path, "rb") as f:
+                        key = serialization.load_pem_private_key(f.read(), password=None)
+                    if not isinstance(key, ec.EllipticCurvePrivateKey) or \
+                            not isinstance(key.curve, ec.SECP256R1):
+                        raise ValueError("this machine's ACME account key is not P-256")
+                    revoker = AcmeRevoker(cfg["acme_server"], uri, key, send)
+                outcome, detail = revoker.revoke(der)
+            except (OSError, ValueError) as e:
+                # The server, the directory or the account key: the same for
+                # every certificate after this one, so none is asked for.
+                outcome, detail = "failed", f"{e.__class__.__name__}: {e}"[:300]
+                stop = detail
+            keep(h, outcome, detail)
+    write_json(paths.revocations(), record, 0o600)
+    return record
+
+
+def revocation_report(paths):
+    """For bootstrap's result: [{sha256, outcome, detail}] for each
+    certificate earlier-certs.json names, in its order; outcome "pending"
+    for one not tried yet (no certificate of this machine's own yet). None
+    when the file names none."""
+    listed = (read_json(paths.earlier_certs(), {}) or {}).get("certs") or []
+    if not listed:
+        return None
+    record = read_json(paths.revocations(), {}) or {}
+    out = []
+    for b64 in listed:
+        try:
+            h = sha256_hex(base64.b64decode(b64, validate=True))
+        except (ValueError, TypeError):
+            continue
+        r = record.get(h) or {}
+        out.append({"sha256": h, "outcome": r.get("outcome", "pending"), "detail": r.get("detail")})
+    return out

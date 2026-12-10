@@ -11,7 +11,12 @@ run reads /etc/cseries-cloud/bootstrap.json, sets the box up, starts the Host,
 pairs the bastion on this machine to it, and prints ONE JSON line:
 
   {"ok": true, "setup_code": ..., "heartbeat_pubkey": ..., "acme_account_uri": ...,
-   "host_ca_sha256": ..., "versions": {...}, "cert": "issued"|"pending"|"self-signed"}
+   "host_ca_sha256": ..., "versions": {...}, "cert": "issued"|"pending"|"self-signed",
+   "revocations": [{"sha256": ..., "outcome": ..., "detail": ...}]}
+
+revocations is there only when bootstrap.json names earlier_certs: what
+became of each (cseries_cloud.revoke_earlier), "pending" for one not tried
+yet because this machine has no certificate of its own yet.
 
 or {"ok": false, "step": ..., "error": ...}. Progress goes to stderr.
 
@@ -112,6 +117,16 @@ def write_config(paths, cfg, gids):
         cc.write_json(paths.acme_dns_json(), {cc.zone_host(cfg): cred}, mode=0o600)
         cc.write_json(os.path.join(paths.etc, "acme-dns-api.json"),
                       {"api_base": cfg["acme_dns"]["api_base"]})
+    # The earlier install's certificates cseries-cert asks to have revoked
+    # once this install has its own (cseries_cloud, "an earlier install's
+    # certificates"). A run whose bootstrap.json names none leaves no list.
+    if cfg["earlier_certs"]:
+        cc.write_json(paths.earlier_certs(), {"certs": cfg["earlier_certs"]}, mode=0o600)
+    else:
+        try:
+            os.unlink(paths.earlier_certs())
+        except FileNotFoundError:
+            pass
     if cfg["setup_code"]:
         cc.atomic_write(paths.setup_code(), cfg["setup_code"] + "\n", 0o640, 0, gids["cseries"])
         cc.atomic_write(os.path.join(paths.units, "cseries-host.container.d", "setup-code.conf"),
@@ -517,6 +532,9 @@ def run_bootstrap(overlay):
                          "host_image": images.get("host_image"),
                          "postgres_image": images.get("postgres_image")},
         }
+        revocations = cc.revocation_report(paths)
+        if revocations is not None:
+            result["revocations"] = revocations
     except (cc.CloudError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         print(json.dumps({"ok": False, "step": step, "error": str(e)}), flush=True)
         return 1

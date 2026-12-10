@@ -131,7 +131,8 @@ class SetCodingDefault(BaseModel):
 
 class SetCodingPlace(BaseModel):
     # Orchestrator → Coding Engines → where coding runs go: "auto", "vm"
-    # (this Host's machine only) or "desktop" (a paired desktop only).
+    # (this Host's machine only), "desktop" (any paired machine) or
+    # "machine:<name>" (that paired machine only).
     # null = clear, which reads as auto (applications/coding_placement).
     place: str | None = None
 
@@ -2571,8 +2572,13 @@ async def get_current_routing():
     _d = str(params.get("default_coding_harness") or "").strip()
     base["default_coding_harness"] = _d if _d in HARNESS_APP_IDS else None
     # Where coding runs go (PUT /coding-place); absent or unknown reads auto.
-    from server.applications.coding_placement import normalize_setting
-    base["coding_place"] = normalize_setting(params.get("coding_place"))
+    # coding_place_policy: what the organisation's policy fixes or allows,
+    # and what the next request obeys (applications/coding_placement).
+    from server.applications import coding_placement as _cp
+    base["coding_place"] = _cp.normalize_setting(params.get("coding_place"))
+    _sec, _bad = _cp.org_section()
+    base["coding_place_policy"] = _cp.policy_for(
+        base["coding_place"], None, org_section=_sec, org_unreadable=_bad).describe()
     base["harness_options"] = await _installed_harness_options()
     base["favorites_by_provider"] = _favorites_by_provider(
         _favorites_from_params(params))
@@ -4829,15 +4835,29 @@ async def set_coding_default(body: SetCodingDefault):
 async def set_coding_place(body: SetCodingPlace):
     """Where coding runs go (Orchestrator → Coding Engines): "auto" lets the
     Host weigh each request, "vm" keeps them on this Host's machine, "desktop"
-    sends them to a paired desktop only. null clears it (auto). A request's
-    own place (fan_out's `place`) chooses only while this is auto; a pin here
-    wins over it."""
-    from server.applications.coding_placement import SETTINGS
+    sends them to any paired machine, "machine:<name>" to that one. null
+    clears it (auto). A request's own place (fan_out's `place`) chooses only
+    while this is auto; a pin here wins over it. An organisation's policy
+    (applications/org_policy) sits above this: a place it fixed cannot be
+    changed here, and one it does not allow is refused (409), by its words."""
+    from server.applications import coding_placement as _cp
     from server.network.harness_state import set_coding_place as _store
-    v = (body.place or "").strip().lower() or None
-    if v is not None and v not in SETTINGS:
-        raise HTTPException(400, f"place must be one of {', '.join(SETTINGS)} (or null)")
-    if not await _store(v):
+    raw = (body.place or "").strip()
+    if raw and not _cp.is_setting(raw):
+        raise HTTPException(400, f"place must be one of {', '.join(_cp.SETTINGS)}, "
+                                 f"{_cp.MACHINE_PREFIX}<a paired machine's name>, or null")
+    v = _cp.normalize_setting(raw) if raw else None
+    sec, bad = _cp.org_section()
+    org = _cp.policy_for(_cp.AUTO, None, org_section=sec, org_unreadable=bad)
+    if org.locked:
+        raise HTTPException(409, f"Your organisation's policy sets where coding runs go "
+                                 f"({_cp.setting_words(org.setting)}), so it cannot be "
+                                 "changed here." + (f" {org.note[0].upper()}{org.note[1:]}."
+                                                    if org.note else ""))
+    if v is not None and not org.allows(v):
+        raise HTTPException(409, f"Your organisation's policy does not allow coding runs on "
+                                 f"{_cp.setting_words(v)}.")
+    if not await _store(v if v != _cp.AUTO else None):
         raise HTTPException(503, "could not store where coding runs go")
     asyncio.create_task(_report_config_change_to_central(
         "behavioral_params.coding_place", v,

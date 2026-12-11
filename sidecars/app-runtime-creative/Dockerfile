@@ -98,6 +98,26 @@ RUN set -eu \
  && python -m pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: --target "$sp" -r /tmp/certifi.txt \
  && rm /tmp/certifi.txt \
  && test "$(ls -d "$sp"/certifi-*.dist-info)" = "$sp/certifi-2026.10.19.dist-info"
+# Blender 5.2.2's own Python also carries pip 26.0.1, twice: installed in its
+# site-packages, and as the wheel its ensurepip/_bundled seeds a venv from.
+# That pip vendors certifi 2026.1.4, which the release scan fails
+# (CVE-2026-144304, CRITICAL, fixed in certifi 2026.10.18). Both become the
+# hash-checked pip 26.2.2 (certifi 2026.10.19) the toolchain image below pins:
+# Blender's own interpreter installs the checked wheel, and the bundled wheel
+# is swapped for it the same way the toolchain swaps the stdlib's, with
+# ensurepip's version set to match and checked. Nothing in this image runs
+# Blender's pip; this keeps what it ships current. Drop it once a Blender
+# release ships pip 26.2.2 or later.
+RUN set -eu \
+ && py=$(echo /opt/blender/*/python/bin/python3.*[0-9]) \
+ && test -x "$py" \
+ && printf '%s\n' 'pip==26.2.2 --hash=sha256:fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70' > /tmp/pip.txt \
+ && python -m pip download --no-cache-dir --no-deps --require-hashes -r /tmp/pip.txt -d /tmp/pip-wheel \
+ && "$py" -I -m pip install --no-cache-dir --disable-pip-version-check --no-index --no-deps /tmp/pip-wheel/pip-26.2.2-py3-none-any.whl \
+ && "$py" -I -c 'import ensurepip, json, pathlib, shutil, sys; d = pathlib.Path(ensurepip.__file__).parent; old = ensurepip._PIP_VERSION; i = d / "__init__.py"; s = i.read_text(); line = "_PIP_VERSION = " + json.dumps(old); assert s.count(line) == 1, line; (d / "_bundled" / f"pip-{old}-py3-none-any.whl").unlink(); shutil.copy2(sys.argv[1], d / "_bundled"); i.write_text(s.replace(line, "_PIP_VERSION = " + json.dumps("26.2.2")))' /tmp/pip-wheel/pip-26.2.2-py3-none-any.whl \
+ && test "$("$py" -I -c 'import ensurepip; print(ensurepip.version())')" = 26.2.2 \
+ && test "$("$py" -I -c 'import pip; print(pip.__version__)')" = 26.2.2 \
+ && rm -rf /tmp/pip.txt /tmp/pip-wheel
 # Each ArtCraft program: fetched, checked against its pinned sha256, and only
 # then unpacked; the command-line program and its licence notices are kept.
 # Every step in the loop ends in `|| exit 1`: inside a loop that is part of an

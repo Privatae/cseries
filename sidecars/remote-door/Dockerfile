@@ -71,8 +71,17 @@ LABEL org.opencontainers.image.source="https://github.com/Privatae/cseries"
 # built (brotli-libs 1.2.0-r0 to 1.2.1-r0 for CVE-2026-111497, 2026-10-28)
 # does not fail the release scan. It is the same live index the add below
 # resolves against.
+# Alpine's python3 keeps a pip wheel in ensurepip/_bundled for `python -m
+# venv`, and the pip in it (25.0.1 in python3 3.12.16) vendors a certifi whose
+# CA bundle the release scan fails (CVE-2026-144304, CRITICAL, fixed in certifi
+# 2026.10.18). The door makes no venv and installs nothing: its Python runs
+# door-run, door-cert, door-filter, cseries-cert and cseries-acme-dns-hook in
+# isolated mode (-I) on the standard library alone. So the wheel is removed in
+# the same step that installs it, and the build checks no wheel is left.
 RUN apk upgrade --no-cache \
     && apk add --no-cache python3~3.12 lego~4.29 nftables~1.1 \
+    && rm -rf /usr/lib/python3.*/ensurepip/_bundled \
+    && test -z "$(find / -xdev -name '*.whl' -print -quit)" \
     && test -x /usr/bin/lego && test -x /usr/bin/python3 && test -x /usr/sbin/nft \
     && /usr/bin/lego --version | grep -q ' 4\.29\.' \
     && /usr/bin/python3 -I -c 'import os; fc = "security.capability"; bins = ("/usr/bin/caddy", "/usr/bin/lego"); [os.removexattr(b, fc) for b in bins if fc in os.listxattr(b)]; left = [b for b in bins if fc in os.listxattr(b)]; raise SystemExit(f"file capabilities left on {left}" if left else 0)'

@@ -11,7 +11,10 @@ installed packages and never opens a wheel, so the release gate passed it.
   1. Every Dockerfile whose shipped (last) stage is a python image either
      removes ensurepip/_bundled, or swaps the bundled wheel for the
      hash-checked one it installs and checks ensurepip.version() is that
-     pinned version. Reads the Dockerfiles only.
+     pinned version. The other Pythons an image ships are held to the same
+     rule: the door removes Alpine python3's wheel and fails on any wheel
+     left, and the creative image moves Blender's pip and its bundled wheel
+     to the pinned version and checks both. Reads the Dockerfiles only.
   2. .github/scripts/release.py bundled-wheels, run on OCI layouts built
      here: it lists each wheel left in the image's final filesystem with the
      packages it vendors (and every loose vendor.txt), honours whiteouts and
@@ -127,6 +130,36 @@ RUN printf '%s\\n' 'pip==26.2.2 --hash=sha256:""" + "a" * 64 + """' > /tmp/pip.t
         why = bundled_pip_problem(body)
         check(why is None, f"{path.relative_to(ROOT)}: " + (why or "no old bundled pip wheel"))
     check(seen >= 10, f"found the python images ({seen} Dockerfiles ship a python stage)")
+    section_other_pythons()
+
+
+def section_other_pythons() -> None:
+    """The Pythons an image ships that are not its python base: the same rule.
+
+    The door's Alpine python3 and Blender's own Python each keep an
+    ensurepip/_bundled pip wheel, and Blender's also an installed pip; the
+    check above only reads stages built on a python image."""
+    door = re.sub(r"\\\n", " ", (ROOT / "sidecars/remote-door/Dockerfile").read_text(encoding="utf-8"))
+    check(bool(re.search(r"rm -rf /usr/lib/python3\.\*/ensurepip/_bundled\s*&&", door)),
+          "sidecars/remote-door/Dockerfile: Alpine python3's ensurepip/_bundled is removed")
+    check("test -z \"$(find / -xdev -name '*.whl' -print -quit)\"" in door,
+          "sidecars/remote-door/Dockerfile: the build fails if any wheel is left")
+    st = stages((ROOT / "sidecars/app-runtime-creative/Dockerfile").read_text(encoding="utf-8"))
+    body = next((b for _, a, b in st if (a or "").lower() == "programs"), "")
+    pins = PIN_RE.findall(body)
+    want = pins[-1] if pins else "?"
+    blender = re.search(r'py=\$\(echo /opt/blender/\*/python/bin/python3\.\*\[0-9\]\).*?(?=\nRUN |\Z)',
+                        body, re.S)
+    run = blender.group(0) if blender else ""
+    check(bool(run) and f"pip=={want} --hash=sha256:" in run and "--require-hashes" in run,
+          f"app-runtime-creative: Blender's pip is pinned by hash to {want}")
+    check('"$py" -I -m pip install' in run and "--no-index" in run,
+          "app-runtime-creative: Blender's own interpreter installs the checked wheel, offline")
+    check("ensurepip._PIP_VERSION" in run and f'json.dumps("{want}")' in run
+          and f"print(ensurepip.version())')\" = {want}" in run,
+          f"app-runtime-creative: Blender's bundled wheel is swapped and checked to be {want}")
+    check(f"print(pip.__version__)')\" = {want}" in run,
+          f"app-runtime-creative: Blender's installed pip is checked to be {want}")
 
 
 # ── 2. release.py bundled-wheels ─────────────────────────────────────────────

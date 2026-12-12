@@ -30,6 +30,16 @@ nothing on this machine's own ruleset is read or changed.
        - the plain proxy's user (uid 13) cannot reach the machine's
          addresses; root's own connections from the guest still can (the
          wall is about the containers, not the guest's own processes);
+       - the plain proxy's user opens web connections (80, 443) to the
+         internet and asks the resolvers, and nothing else: no other port, no
+         LAN or other private address (before the wall it reaches the
+         internet's port 22 and the LAN);
+       - the guest's login account (uid 1000, the WSL user) opens nothing:
+         not the internet, not the LAN, not the resolvers, not the plain
+         proxy's port on this system (before the wall it reaches the
+         internet); a container's process that runs as uid 1000 still
+         reaches the internet, since the drop is for this system's own
+         sockets;
        - loaded a second time, all of that holds.
 
 Needs nft, ip(8), python3 and a way into private namespaces: root's
@@ -131,7 +141,10 @@ with open(os.path.join(groot, "etc/resolv.conf"), "w") as f:
     f.write("nameserver 192.168.5.3\n")
 
 LISTEN = r'''
-import selectors, socket, sys, time
+import os, selectors, socket, sys, time
+uid = int(os.environ.get("LISTEN_UID", "0"))
+if uid:
+    os.setgid(uid); os.setuid(uid)
 sel = selectors.DefaultSelector()
 for spec in sys.argv[1:]:
     proto, addr, port = spec.split(":")
@@ -216,11 +229,17 @@ table ip podman_sim {{
 }}
 NFT
 ip netns exec machine timeout 120 python3 -I -c '{LISTEN}' {" ".join(f"tcp:192.168.5.2:{p}" for p in MACHINE_PORTS)} tcp:192.168.5.3:53 tcp:192.168.5.3:22 udp:192.168.5.3:53 tcp:192.168.1.20:22 &
-ip netns exec lan timeout 120 python3 -I -c '{LISTEN}' tcp:192.168.1.50:11434 tcp:198.51.100.10:443 &
+ip netns exec lan timeout 120 python3 -I -c '{LISTEN}' tcp:192.168.1.50:11434 tcp:198.51.100.10:443 tcp:198.51.100.10:80 tcp:198.51.100.10:22 &
 ip netns exec ctr timeout 120 python3 -I -c '{LISTEN}' tcp:10.89.0.2:8811 &
+# The plain proxy's port on this system's own bridge address, as squid
+# listens on the apps network's gateway, owned by squid's uid 13: its
+# answers to the engines leave through the output chain as that user.
+LISTEN_UID=13 timeout 120 python3 -I -c '{LISTEN}' tcp:10.89.0.1:3128 &
 sleep 1
 probe() {{ ip netns exec ctr python3 -I -c '{PROBE}' "$@"; }}
 echo "before: $(probe tcp:192.168.5.2:22)"
+echo "proxybefore: $(PROBE_UID=13 python3 -I -c '{PROBE}' tcp:198.51.100.10:22 tcp:192.168.1.50:11434)"
+echo "loginbefore: $(PROBE_UID=1000 python3 -I -c '{PROBE}' tcp:198.51.100.10:443)"
 load() {{ CSERIES_GUEST_ROOT={groot} CSERIES_MACHINE_NO_WAIT=1 sh {LOADER} "$@"; }}
 load print > {work}/printed.nft 2> {work}/print.err
 {nft} -c -f {work}/printed.nft && echo "check: ok"
@@ -233,6 +252,12 @@ for round in 1 2; do
     echo "inbound$round: $(ip netns exec machine python3 -I -c '{PROBE}' tcp:192.168.5.15:8811)"
     echo "proxyuser$round: $(PROBE_UID=13 python3 -I -c '{PROBE}' tcp:192.168.1.20:22 tcp:192.168.5.2:22)"
     echo "guestroot$round: $(python3 -I -c '{PROBE}' tcp:192.168.1.20:22)"
+    echo "proxyweb$round: $(PROBE_UID=13 python3 -I -c '{PROBE}' tcp:198.51.100.10:443 tcp:198.51.100.10:80 udp:192.168.5.3:53)"
+    echo "proxyelse$round: $(PROBE_UID=13 python3 -I -c '{PROBE}' tcp:198.51.100.10:22 tcp:192.168.1.50:11434)"
+    echo "login$round: $(PROBE_UID=1000 python3 -I -c '{PROBE}' tcp:198.51.100.10:443 tcp:192.168.1.50:11434 udp:192.168.5.3:53 tcp:10.89.0.1:3128)"
+    echo "ctrlogin$round: $(ip netns exec ctr env PROBE_UID=1000 python3 -I -c '{PROBE}' tcp:198.51.100.10:443)"
+    echo "rootproxyport$round: $(python3 -I -c '{PROBE}' tcp:10.89.0.1:3128)"
+    echo "ctrproxyport$round: $(probe tcp:10.89.0.1:3128)"
 done
 {nft} list set inet cseries_machine machine_v4 | tr -d '\\n\\t' | sed 's/^/set: /'; echo
 """
@@ -266,6 +291,11 @@ check(lines.get("check") == "ok", "nft -c takes what the loader prints", detail)
 # 3. packets
 check(lines.get("before") == "open",
       "without the wall the container reaches 192.168.5.2:22 (the gap this closes)", detail)
+check(lines.get("proxybefore") == "open open",
+      "without the wall the plain proxy's user reaches the internet's port 22 and the LAN (the gap this closes)",
+      detail)
+check(lines.get("loginbefore") == "open",
+      "without the wall the guest's login account (uid 1000) reaches the internet (the gap this closes)", detail)
 for rnd in ("1", "2"):
     again = "" if rnd == "1" else ", loaded a second time"
     check(lines.get(f"machine{rnd}") == " ".join(["dropped"] * len(MACHINE_PORTS)),
@@ -285,5 +315,21 @@ for rnd in ("1", "2"):
            "run it as root, or under rootlesskit as the forge runner's gate lane does" if unmapped else detail))
     check(lines.get(f"guestroot{rnd}") == "open",
           f"the guest's own root processes are not walled{again}", detail)
+    check(lines.get(f"proxyweb{rnd}") == "open open open",
+          f"the plain proxy's user still reaches the internet on 443 and 80, and the resolver on 53{again}", detail)
+    check(lines.get(f"proxyelse{rnd}") == "dropped dropped",
+          f"the plain proxy's user reaches no other port and no LAN address{again}", detail)
+    # A UDP datagram this system's own socket sends into a drop fails at
+    # sendto with EPERM (error:1); a TCP connect just times out.
+    check(lines.get(f"login{rnd}") in ("dropped dropped dropped dropped", "dropped dropped error:1 dropped"),
+          f"the guest's login account (uid 1000) opens nothing: not the internet, the LAN, the resolver "
+          f"or the plain proxy's port{again}", detail)
+    check(lines.get(f"ctrlogin{rnd}") == "open",
+          f"a container's process running as uid 1000 still reaches the internet{again}", detail)
+    check(lines.get(f"rootproxyport{rnd}") == "open",
+          f"the guest's root still reaches the plain proxy's port (an engine build's path){again}", detail)
+    check(lines.get(f"ctrproxyport{rnd}") == "open",
+          f"a container still reaches the plain proxy's port, which answers as uid 13 (an engine's path){again}",
+          detail)
 
 sys.exit(failed)

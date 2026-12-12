@@ -22,9 +22,11 @@ box is sealed. While the box's vault is locked, 8810 and 8811 are shut too, and
 (the quadlet's own publish holds 127.0.0.1 on those ports); IPv6 8810/8811 go
 through `cseries-enroll6`/`cseries-lane6`, v6-only relays.
 
-Outbound, the Host and database containers and the bastion reach the internet
-and no private range or metadata address, and of the box itself only its DNS
-resolver. The local runtime's containers are more limited (below). The
+Outbound, the Host container and the bastion reach the internet and no
+private range or metadata address, and of the box itself only its DNS
+resolver. The database container has no network at all. The coding engines'
+plain proxy (squid, uid 13) opens only web connections (80, 443) to the
+internet and DNS (door.nft's `proxy_vet`). The local runtime's containers are more limited (below). The
 bastion is paired with the Host over the unix sockets in `/run/privatae-host`,
 with its `ops`, `dcn`, `services`, `observe`, `session`, `models` and
 `directives` families switched off (`FAMILIES_OFF` in

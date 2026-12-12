@@ -47,6 +47,9 @@ for (const [service, name] of Object.entries(NAMES)) {
   const rt = runtime[name] || {};
 
   line(want.user === got.Config.User, service, 'user', want.user, got.Config.User);
+  if (want.network_mode) {
+    line(want.network_mode === h.NetworkMode, service, 'network_mode', want.network_mode, h.NetworkMode);
+  }
   line(Boolean(want.read_only) === h.ReadonlyRootfs, service, 'read_only', want.read_only, h.ReadonlyRootfs);
   line(want.pids_limit === h.PidsLimit, service, 'pids_limit', want.pids_limit, h.PidsLimit);
 

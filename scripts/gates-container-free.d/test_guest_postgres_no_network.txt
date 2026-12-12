@@ -1,0 +1,2 @@
+# 2026-12-12 (Host egress): the Host's database has no network. The guest's cseries-postgres.container, read with every drop-in the guest and the cloud overlay ship, ends with Network=none and publishes no port; compose.yaml's postgres service has network_mode: none and no ports or networks; entrypoint-postgres.sh still writes listen_addresses = ''; and every PostgreSQL address, and every psql, pg_dump and pg_restore host, in the code the Host and its tools run names the unix socket. Reads files only; no container, no network.
+test_guest_postgres_no_network.py

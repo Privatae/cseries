@@ -33,6 +33,9 @@ services:
       dockerfile: Dockerfile.postgres
     image: cseries-postgres:dev
     restart: unless-stopped
+    # No network: PostgreSQL listens on no address, and the Host reaches it
+    # through the socket volume (pgsock), so nothing here connects out.
+    network_mode: none
     user: "1000:1000"
     read_only: true
     pids_limit: 4096

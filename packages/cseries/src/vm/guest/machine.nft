@@ -20,6 +20,15 @@
 # The LAN is not the machine: a model server the owner names on another
 # computer on their network stays reachable from the Host, as the bastion's
 # own egress lane keeps the LAN while it refuses the machine.
+#
+# Two users of this system itself are held too (the output chain):
+#   - the coding engines' plain proxy (squid, uid 13) opens web connections
+#     (80 and 443) to public addresses and asks the resolvers, and nothing
+#     else, which is what its own rules allow (vm/runtime/squid.conf);
+#   - the login account (uid 1000: the WSL user `cseries`; on Lima nobody,
+#     its user is 2000) opens nothing. The cseries command runs every guest
+#     command as root, and the containers' uid 1000 is in their own network
+#     namespaces, which this chain does not see.
 
 table inet cseries_machine
 delete table inet cseries_machine
@@ -53,6 +62,21 @@ table inet cseries_machine {
 		flags interval
 		auto-merge
 	}
+	# Private and reserved ranges the plain proxy never dials, as its own
+	# "internal" ACL refuses them (vm/runtime/squid.conf).
+	set private_v4 {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16,
+			     198.18.0.0/15, 224.0.0.0/3 }
+	}
+	set private_v6 {
+		type ipv6_addr
+		flags interval
+		auto-merge
+		elements = { fc00::/7, ff00::/8 }
+	}
 
 	# A container's connection leaves this system through the forward hook
 	# (podman's bridges masquerade it out of the VM's network card).
@@ -67,13 +91,27 @@ table inet cseries_machine {
 
 	# The coding engines' plain proxy (cseries-squid.service) dials for them
 	# from this system itself, as Debian's proxy user (uid 13, base-passwd).
-	# Its own ACL refuses private and reserved ranges; this adds the machine's
-	# other addresses, a public one included.
+	# It keeps its replies to the engines and to a build (established), asks
+	# the resolvers (and any DNS server off the machine, should this system's
+	# resolvers change after this was loaded), and opens web connections to
+	# public addresses: never the machine (a public address of the machine's
+	# included), a private range, or another port. Its web connections still
+	# go straight out: the Host's gate is not its parent yet, and dropping
+	# them would take the engines' model providers, packages and git with it.
+	# The login account (uid 1000) opens nothing at all, this system's own
+	# addresses (the plain proxy's port among them) included.
 	chain output {
 		type filter hook output priority filter; policy accept;
+		meta skuid 1000 counter drop
+		meta skuid 13 ct state established,related accept
 		meta skuid 13 ip daddr @dns_v4 meta l4proto { tcp, udp } th dport 53 accept
 		meta skuid 13 ip6 daddr @dns_v6 meta l4proto { tcp, udp } th dport 53 accept
 		meta skuid 13 ip daddr @machine_v4 counter drop
 		meta skuid 13 ip6 daddr @machine_v6 counter drop
+		meta skuid 13 meta l4proto { tcp, udp } th dport 53 accept
+		meta skuid 13 ip daddr @private_v4 counter drop
+		meta skuid 13 ip6 daddr @private_v6 counter drop
+		meta skuid 13 tcp dport { 80, 443 } accept
+		meta skuid 13 counter drop
 	}
 }

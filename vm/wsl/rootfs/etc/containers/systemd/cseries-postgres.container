@@ -11,7 +11,11 @@ After=network-online.target
 
 [Container]
 ContainerName=cseries-postgres
-Network=cseries.network
+# No network at all, only a loopback of its own. PostgreSQL listens on no
+# address (listen_addresses = '' in entrypoint-postgres.sh); the Host and
+# every tool reach it through the socket volume below, and podman pulls its
+# image itself. So nothing in this container can open a connection out.
+Network=none
 User=1000
 Group=1000
 ReadOnly=true

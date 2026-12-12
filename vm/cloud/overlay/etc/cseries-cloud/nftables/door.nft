@@ -43,6 +43,9 @@ define APPS_PROXY_CLIENTS = { 10.89.78.240-10.89.78.247 }
 # reach the plain proxy and nothing else. They reach it over lo, which the
 # input chain admits.
 define BUILD_UID = 199999
+# The coding engines' plain proxy (cseries-squid.service) runs as Debian's
+# proxy user (base-passwd gives it uid 13 on every Debian system).
+define PROXY_UID = 13
 
 table inet cseries_door
 delete table inet cseries_door
@@ -215,8 +218,27 @@ table inet cseries_door {
 	chain output {
 		type filter hook output priority filter; policy accept;
 		jump bastion_out
+		meta skuid $PROXY_UID jump proxy_vet
 		meta skuid $BUILD_UID ip daddr $APPS_GW tcp dport 3128 accept
 		meta skuid $BUILD_UID drop
+	}
+
+	# What the plain proxy may open, for the coding engines and their builds:
+	# its replies to them, DNS (this box's resolver, wherever it is), and web
+	# connections (80, 443) to the internet. Never a private range, the
+	# provider's metadata address, this box's own addresses, or another port,
+	# which matches what its own rules allow (vm/runtime/squid.conf). Its web
+	# connections still go straight out: the Host's gate is not its parent
+	# yet, and dropping them would take the engines' model providers,
+	# packages and git with it.
+	chain proxy_vet {
+		ct state established,related accept
+		meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @internal_v4 counter drop
+		ip6 daddr @internal_v6 counter drop
+		fib daddr type local counter drop
+		tcp dport { 80, 443 } accept
+		counter drop
 	}
 
 	# Filled by cseries-firewall when privatae-bastion starts (the rule names

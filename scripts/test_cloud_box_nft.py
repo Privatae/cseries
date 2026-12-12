@@ -16,6 +16,11 @@ changed.
   5. Real packets in network namespaces: the pairing window and a loopback
      DNAT; and the meter when its sets are full, where new sources share one
      budget instead of going unmetered.
+  6. Real packets from the box itself, as the coding engines' plain proxy
+     (squid, Debian's proxy user, uid 13): web connections (80, 443) to the
+     internet and DNS still go out; another port, a private address and the
+     box's own address do not. Without the rule it reaches the internet's
+     port 22 and a private network.
 
 Needs nft, ip(8) and a way into private namespaces: root's `unshare -mn`
 (root in rootlesskit's user namespace counts, as on the forge runner), or an
@@ -443,6 +448,94 @@ rm -rf "$work"
             "full6": got["v6_full"], "new6": got["v6_new"] - got["v6_one"]}, r.stdout
 
 
+# 6. The plain proxy's own connections, from this namespace (the box, door.nft
+# loaded), as uid 13: "out" holds an internet address (198.51.100.2) and,
+# routed through it, a private one (192.168.1.50); the box itself answers on
+# its address. Each probe prints open, dropped or refused.
+PROBE = r'''
+import os, socket, sys
+uid = int(os.environ.get("PROBE_UID", "0"))
+if uid:
+    try:
+        os.setgid(uid); os.setuid(uid)
+    except OSError as e:
+        print("no-uid:" + str(e.errno)); sys.exit(0)
+out = []
+for spec in sys.argv[1:]:
+    proto, addr, port = spec.split(":")
+    try:
+        if proto == "tcp":
+            s = socket.create_connection((addr, int(port)), 1.5); s.close(); out.append("open")
+        else:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1.5)
+            s.sendto(b"q", (addr, int(port))); s.recvfrom(16); out.append("open")
+    except socket.timeout:
+        out.append("dropped")
+    except ConnectionRefusedError:
+        out.append("refused")
+    except OSError as e:
+        out.append("error:" + str(e.errno))
+print(" ".join(out))
+'''.replace("'", '"')
+SERVE = r'''
+import os, selectors, socket, sys, time
+uid = int(os.environ.get("LISTEN_UID", "0"))
+if uid:
+    os.setgid(uid); os.setuid(uid)
+sel = selectors.DefaultSelector()
+for spec in sys.argv[1:]:
+    proto, addr, port = spec.split(":")
+    if proto == "tcp":
+        s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((addr, int(port))); s.listen(16); s.setblocking(False)
+        sel.register(s, selectors.EVENT_READ, "tcp")
+    else:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((addr, int(port)))
+        sel.register(s, selectors.EVENT_READ, "udp")
+end = time.time() + 30
+while time.time() < end:
+    for key, _ in sel.select(1):
+        if key.data == "tcp":
+            c, _ = key.fileobj.accept(); c.close()
+        else:
+            d, a = key.fileobj.recvfrom(512); key.fileobj.sendto(d, a)
+'''.replace("'", '"')
+
+
+def proxy_user_test(door_path, load=True):
+    """What uid 13 on the box opens: {name: probe output}, or (False, output)."""
+    script = f"""set -eu
+python3 -I -c '{MOUNTS}'
+ip link set lo up
+ip netns add out
+ip link add vo type veth peer name eo netns out
+ip addr add 198.51.100.1/24 dev vo
+ip link set vo up
+ip route add 192.168.1.0/24 via 198.51.100.2
+ip -n out link set lo up
+ip -n out addr add 198.51.100.2/24 dev eo
+ip -n out addr add 192.168.1.50/32 dev lo
+ip -n out link set eo up
+{nft + " -f " + door_path if load else "true"}
+ip netns exec out timeout 30 python3 -I -c '{SERVE}' tcp:198.51.100.2:443 tcp:198.51.100.2:80 tcp:198.51.100.2:22 udp:198.51.100.2:53 tcp:192.168.1.50:443 >/dev/null 2>&1 &
+timeout 30 python3 -I -c '{SERVE}' tcp:198.51.100.1:8800 >/dev/null 2>&1 &
+# The plain proxy's own port, owned by uid 13 as squid's is: its answers
+# leave through the output chain as that user.
+LISTEN_UID=13 timeout 30 python3 -I -c '{SERVE}' tcp:198.51.100.1:3128 >/dev/null 2>&1 &
+sleep 1
+echo "web=$(PROBE_UID=13 python3 -I -c '{PROBE}' tcp:198.51.100.2:443 tcp:198.51.100.2:80 udp:198.51.100.2:53)"
+echo "else=$(PROBE_UID=13 python3 -I -c '{PROBE}' tcp:198.51.100.2:22 tcp:192.168.1.50:443 tcp:198.51.100.1:8800)"
+echo "root=$(python3 -I -c '{PROBE}' tcp:198.51.100.2:22 tcp:198.51.100.1:8800)"
+echo "served=$(python3 -I -c '{PROBE}' tcp:198.51.100.1:3128)"
+kill $(jobs -p) 2>/dev/null || true
+"""
+    r = subprocess.run(MOUNTNETNS + ["sh", "-c", script], capture_output=True, text=True, check=False)
+    got = dict(re.findall(r"^(web|else|root|served)=(.*)$", r.stdout, re.M))
+    if r.returncode != 0 or len(got) != 4:
+        return False, (r.stdout + r.stderr)[-800:]
+    return got, r.stdout
+
+
 counts, out = packet_test(DOOR)
 check(counts is not False, "the packet test runs (three namespaces, door.nft, a loopback DNAT)", out)
 if counts:
@@ -457,6 +550,24 @@ if counts:
           counts)
     check(counts["local"] == "ok",
           "the box itself still reaches the Host through its 127.0.0.1 publish", counts)
+
+proxy_before, out_before = proxy_user_test(DOOR, load=False)
+proxy, out = proxy_user_test(DOOR)
+check(proxy_before is not False and proxy is not False,
+      "the plain proxy's packet test runs (two namespaces, door.nft)", (out_before, out))
+if proxy_before and proxy:
+    unmapped = proxy["web"].startswith("no-uid")
+    check(proxy_before["else"] == "open open open",
+          "without door.nft the plain proxy's user reaches the internet's port 22, a private address and the "
+          "box itself (the gap this closes)",
+          ("uid 13 is not mapped in this user namespace: run it as root" if unmapped else proxy_before))
+    check(proxy["web"] == "open open open",
+          "the plain proxy's user still reaches the internet on 443 and 80, and DNS", proxy)
+    check(proxy["else"] == "dropped dropped dropped",
+          "the plain proxy's user reaches no other port, no private address and not the box itself", proxy)
+    check(proxy["root"] == "open open", "the box's root is not held to the proxy's rule", proxy)
+    check(proxy["served"] == "open",
+          "the plain proxy's port, owned by uid 13, still answers a client on the box (a build's path)", proxy)
 
 meter, out = overflow_test(DOOR)
 check(meter is not False, "the meter packet test runs (two namespaces, door.nft)", out)

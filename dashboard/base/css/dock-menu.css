@@ -21,8 +21,12 @@
     position: fixed;
     left: 8px;
     bottom: calc(var(--taskbar-h) + 8px);
-    width: 560px;
+    /* Never wider than the screen: on a phone the menu spans it, 8px in
+       from each edge. dvh where the browser has it, so a phone's own bars
+       are not counted as room. */
+    width: min(560px, calc(100vw - 16px));
     max-height: min(620px, calc(100vh - var(--taskbar-h) - 28px));
+    max-height: min(620px, calc(100dvh - var(--taskbar-h) - 28px));
     background: var(--cseries-night);
     border: 1px solid var(--cseries-mist);
     border-radius: var(--radius-lg);
@@ -82,6 +86,7 @@
 /* ——— Grid area ———————————————————————————————— */
 .dock-grid-wrap {
     padding: 14px 20px;
+    min-height: 0;
     overflow-y: auto;
     flex: 1;
 }
@@ -93,7 +98,8 @@
 
 .dock-grid {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    /* Five across in the desktop's 560px menu, three on a phone. */
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
     gap: 8px;
 }
 

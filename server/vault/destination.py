@@ -28,10 +28,28 @@ A name that does not resolve here is let through to the call, which then fails
 or leaves through the egress proxy. The proxy runs on the node, where loopback
 is the node's and the pod is reached from outside it, so it cannot hand the
 kernel a loopback request.
+
+WITH NO EGRESS PROXY (a C-Series Host: nothing sets HTTP(S)_PROXY in its
+container) there is no node proxy to refuse the internal ranges, and the
+broker dials every destination itself, on a machine whose wall lets it reach
+the owner's network. So there the broker also refuses any address that is not
+on the internet, by the rule the URL reader and the egress gate's app lane
+hold a name to (url_reader._outside): a private, shared (100.64.0.0/10),
+link-local or reserved address, written as a literal or answered for a name.
+It is held at the same two points, every hop and the connect itself, so the
+address checked is the address dialled. The response is read back to the
+caller, so without this a model-chosen or app-chosen URL was a read of any
+device on the owner's network.
+
+The floor is decided for each request, by whether aiohttp sends that request
+to a proxy: it picks one per URL scheme and skips a host NO_PROXY lists, so
+with only one of http_proxy/https_proxy set the other scheme is dialled
+direct. A request that goes to a proxy is left to the proxy, as before.
 """
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ipaddress
 import logging
 import socket
@@ -185,8 +203,54 @@ def _is_self(ip, own: set) -> bool:
     return v4 is not None and (v4.is_loopback or v4 in _V4_THIS_NET or v4 in own)
 
 
-async def refusal(host: str, port: Optional[int] = None) -> Optional[str]:
-    """Why the broker may not send to `host`, or None."""
+# Whether the request a connect belongs to is dialled direct, to no proxy.
+# The hop check sets it for the length of each request it lets through, and
+# the connector's resolver reads it, so the connect holds the same rule as
+# that request's hop check. A resolve with no hop check around it is held to
+# the floor.
+_DIRECT: contextvars.ContextVar[bool] = contextvars.ContextVar("broker_direct", default=True)
+
+
+def dials_direct(url: str) -> bool:
+    """Whether the broker's session (trust_env) sends a request for `url` to
+    no proxy, so it dials the destination itself.
+
+    Decided per URL, as aiohttp decides it for each request it sends, redirect
+    hops included (aiohttp.helpers.get_env_proxy_for_url): a host NO_PROXY
+    matches goes direct, and so does a scheme with no proxy of its own. With
+    only http_proxy set an https:// URL goes direct, and the other way round.
+    aiohttp also ignores all_proxy and any https:// proxy URL (it skips those
+    with a warning), so neither sends anything to a proxy. A request that
+    is in hand is judged by the proxy aiohttp gave it (ClientRequest.proxy),
+    which is this same rule."""
+    from aiohttp.helpers import get_env_proxy_for_url
+    from yarl import URL
+    try:
+        get_env_proxy_for_url(URL(str(url)))
+    except (LookupError, ValueError):
+        return True
+    return False
+
+
+def _outside(addr: str) -> bool:
+    """The URL reader's rule for an address a name may be dialled at
+    (url_reader._outside, the egress gate's app-lane rule)."""
+    from mastercode.runtime.url_reader import _outside as rule
+    return rule(addr)
+
+
+def _internal_refusal(host: str, addrs) -> Optional[str]:
+    bad = [str(a) for a in addrs if not _outside(str(a))]
+    if not bad:
+        return None
+    return (f"{host} resolves to {bad[0]}, which is this machine or a private network; "
+            "with no egress proxy the broker sends credentials to internet services only")
+
+
+async def refusal(host: str, port: Optional[int] = None, *,
+                  internal: bool = False) -> Optional[str]:
+    """Why the broker may not send to `host`, or None. `internal` also refuses
+    an address not on the internet (a Host with no egress proxy)."""
     h = (host or "").strip().strip("[]").lower().rstrip(".")
     if not h:
         return "the url names no host"
@@ -207,22 +271,36 @@ async def refusal(host: str, port: Optional[int] = None) -> Optional[str]:
     if hits:
         return (f"{h} resolves to this Host itself ({', '.join(hits[:3])}); "
                 "the broker sends credentials to other services only")
+    if internal:
+        return _internal_refusal(h, addrs)
     return None
 
 
 async def _hop_guard(req, handler):
     """aiohttp client middleware: runs for every request the session sends,
-    each redirect hop included, before it connects."""
-    why = await refusal(req.url.raw_host or "", req.url.port)
+    each redirect hop included, before it connects.
+
+    The floor (no address off the internet) is decided for THIS request, by
+    whether aiohttp sends it to a proxy (req.proxy, from the environment for
+    this URL's scheme and host), and the connect below holds the same
+    decision. Decided once per session, it was off for every request when
+    only the other scheme had a proxy, or when NO_PROXY listed the host."""
+    direct = req.proxy is None
+    why = await refusal(req.url.raw_host or "", req.url.port, internal=direct)
     if why:
         raise SelfDestinationRefused(why)
-    return await handler(req)
+    token = _DIRECT.set(direct)
+    try:
+        return await handler(req)
+    finally:
+        _DIRECT.reset(token)
 
 
 def session_kwargs() -> dict:
     """What a broker ClientSession is opened with: the per-hop check, and a
     connector whose resolver refuses this Host's addresses on the connect
-    itself. Built per call, inside a running loop (the connector needs one)."""
+    itself, and, for a request dialled direct, every address not on the
+    internet. Built per call, inside a running loop (the connector needs one)."""
     import aiohttp
     import aiohttp.connector
     from aiohttp.abc import AbstractResolver
@@ -242,6 +320,13 @@ def session_kwargs() -> dict:
                     raise SelfDestinationRefused(
                         f"{host} resolves to this Host itself ({ip}); "
                         "the broker sends credentials to other services only")
+            # A request sent to a proxy resolves only the proxy's own name
+            # here (the proxy dials the destination), and that one is not held
+            # to the floor: a platform pod's proxy is on its node.
+            if _DIRECT.get():
+                why = _internal_refusal(host, [r.get("host") or "" for r in res])
+                if why:
+                    raise SelfDestinationRefused(why)
             return res
 
         async def close(self):

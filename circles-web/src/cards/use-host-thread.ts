@@ -36,7 +36,14 @@ import {
 import { fetchHostThreads } from "@/lib/cards-api";
 import { ORIGINAL, type ThreadRow } from "@/lib/cards";
 import { isHolding } from "@/lib/holding";
-import { type FeedFloor, isLocalEcho, rejoinOnReload, visitRows } from "@/lib/history-merge";
+import {
+  type FeedFloor,
+  isLocalEcho,
+  rejoinOnReload,
+  rejoinOnWake,
+  type RejoinIo,
+  visitRows,
+} from "@/lib/history-merge";
 import { type Landing, normalizeThreadId, topicTag } from "@/lib/turn-types";
 import type { AttachmentBlock, CarryRef, ChatMessage, FeedTopic, Marker, ModelPick, Target, TurnType } from "@/lib/types";
 
@@ -216,21 +223,7 @@ export function useHostThread() {
         // re-joined.
         const last = mine?.topic?.id ?? ORIGINAL;
         chat.adoptThread(`self:${normalizeThreadId(last)}`);
-        void rejoinOnReload(last, {
-          reattach: (topic) => reattachRef.current(topic),
-          turns: async () => {
-            const act = await fetchActiveTurn(last);
-            return act.ok ? act.data.turns : null;
-          },
-          same: (a, b) => normalizeThreadId(a) === normalizeThreadId(b),
-          // The person sent, or a page was opened, while this was read.
-          moved: () =>
-            off ||
-            savedRef.current != null ||
-            statusRef.current === "submitted" ||
-            statusRef.current === "streaming",
-          adopt: (topic) => chat.adoptThread(`self:${normalizeThreadId(topic)}`),
-        }).then((other) => {
+        void rejoinOnReload(last, rejoinIoRef.current(last, () => off)).then((other) => {
           if (!off && other != null) setLastWritten(normalizeThreadId(other) === ORIGINAL ? null : other);
         });
       }
@@ -500,15 +493,39 @@ export function useHostThread() {
 
   const statusRef = useRef(status);
   statusRef.current = status;
+  /** What a re-join reads and does (history-merge rejoinOnReload and
+   * rejoinOnWake), from the topic `opened`; `gone`: the read was dropped (the
+   * boot's effect cleaned up). */
+  const rejoinIo = (opened: string, gone: () => boolean): RejoinIo => ({
+    reattach: (topic) => reattachRef.current(topic),
+    turns: async () => {
+      const act = await fetchActiveTurn(opened);
+      return act.ok ? act.data.turns : null;
+    },
+    same: (a, b) => normalizeThreadId(a) === normalizeThreadId(b),
+    // The person sent, or a page was opened, while this was read.
+    moved: () =>
+      gone() ||
+      savedRef.current != null ||
+      statusRef.current === "submitted" ||
+      statusRef.current === "streaming",
+    adopt: (topic) => chat.adoptThread(`self:${normalizeThreadId(topic)}`),
+  });
+  const rejoinIoRef = useRef(rejoinIo);
+  rejoinIoRef.current = rejoinIo;
   // A turn that ran on while the window slept, or ended unseen: attach to it
-  // again, or read the page.
+  // again, or read the page. A page with no topic (the blank page a reload
+  // opens) re-joins as the reload did: the turn on the topic it shows, else
+  // one running on any topic. Its stream may have died with the connection
+  // (a phone's screen off, its network gone) while the turn ran on.
   useEffect(() => {
-    if (!threadId) return;
     const onWake = () => {
       if (document.visibilityState !== "visible") return;
       void (async () => {
-        const attached = await reattachRef.current(threadId);
-        if (!attached && statusRef.current === "ready") void reloadFeed();
+        const shows = viewTopicRef.current ?? ORIGINAL;
+        const r = await rejoinOnWake(threadId, shows, rejoinIoRef.current(shows, () => false));
+        if (r.other != null) setLastWritten(normalizeThreadId(r.other) === ORIGINAL ? null : r.other);
+        if (!r.attached && statusRef.current === "ready") void reloadFeed();
       })();
     };
     window.addEventListener("visibilitychange", onWake);

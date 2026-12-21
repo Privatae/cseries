@@ -13,7 +13,7 @@ the badges poll, and pins:
   - the count on Calendar's icon is what the calendar has scheduled from now to
     the person's own midnight: the read says exactly that (scheduled, since now,
     until the end of the local day, soonest first, a page of 500), carries the
-    shell's own token (minted again after a 401), and the icon says what it
+    shell's own token (the polls wait for its mint), and the icon says what it
     counts; a full page reads "more than";
   - the count survives the dock being drawn again, goes at 0, and caps at 99+;
   - the Circles bubble counts unread inbox messages from the route's own
@@ -169,8 +169,8 @@ def test_the_calendar_icon_counts_what_is_left_today(browser):
     assert q["status"] == "scheduled" and q["order"] == "asc" and q["limit"] == "500", q
     assert abs((since - now).total_seconds()) < 120, (since, now)
     assert until == (midnight - timedelta(milliseconds=1)).astimezone(timezone.utc), (until, midnight)
-    # The first poll may beat the token: a 401 mints again rather than badging 0.
-    assert kernel.mints >= 1
+    # The polls wait for the one mint; none goes out bare and draws a 401.
+    assert kernel.mints == 1
     assert errors == []
 
 

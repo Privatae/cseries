@@ -73,17 +73,16 @@ _PG_FILES = ("Dockerfile.postgres", "entrypoint-postgres.sh", "LICENSE", "NOTICE
              "THIRD-PARTY-NOTICES.md")
 _PG_HASH = hashlib.sha256(b"".join((ROOT / f).read_bytes() for f in _PG_FILES)).hexdigest()[:12]
 IMAGE = os.environ.get("PG_IMG") or f"{os.environ.get('CSERIES_GATE_IMAGE_PREFIX') or 'cseries-postgres-carry'}:{_PG_HASH}"
-if subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode != 0:
-    ctx = Path(tempfile.mkdtemp(prefix="srsql-pgctx-"))
-    for f in _PG_FILES:
-        shutil.copy(ROOT / f, ctx / f)
-    print(f"building {IMAGE} from Dockerfile.postgres")
-    b = subprocess.run(["docker", "build", "-q", "-f", str(ctx / "Dockerfile.postgres"), "-t", IMAGE, str(ctx)],
-                       capture_output=True, text=True)
-    shutil.rmtree(ctx, ignore_errors=True)
-    if b.returncode != 0:
-        print(f"FAIL: the database image did not build: {b.stderr.strip()[-400:]}")
-        sys.exit(1)
+# A job beside this one on the same Docker daemon may build the same tag at the
+# same time; gate_image takes the image it built (the tag is the content hash).
+sys.path.insert(0, str(ROOT / "scripts"))
+import gate_image  # noqa: E402
+
+_ok, _how = gate_image.ensure_image(IMAGE, ROOT, _PG_FILES, prefix="srsql-pgctx-")
+if not _ok:
+    print(f"FAIL: the database image did not build: {_how}")
+    sys.exit(1)
+print(f"database image {IMAGE}: {_how}")
 
 import asyncpg  # noqa: E402
 

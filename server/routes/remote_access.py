@@ -28,8 +28,8 @@ from server import home_origin, owner_login, owner_passkeys, remote_join
 from server.home_origin import HOME
 from server.middleware.owner_session import live_session, request_host
 from server.network import remote_access
-from server.routes.owner import (_client, _day, _form, _no_store, _page, _refusal, _text,
-                                 _with_cookie)
+from server.routes.owner import (BRAND_MARK, FIRST_RUN_CSS, _client, _day, _form, _no_store, _page,
+                                 _refusal, _text, _with_cookie)
 
 router = APIRouter()
 
@@ -43,17 +43,18 @@ def _on_remote(request: Request) -> bool:
 
 # The offline page: nothing of the owner's, so it can be kept by the service
 # worker and shown with no Host behind it.
-OFFLINE_HTML = """<!doctype html>
+OFFLINE_HTML = ("""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0A0E0F">
 <meta http-equiv="refresh" content="30">
 <title>Host not reachable · C-Series</title>
-<style>body{font-family:system-ui,sans-serif;max-width:26rem;margin:12vh auto;padding:0 1rem;color:#1b1b1b}
-h1{font-size:1.4rem} p{line-height:1.5}</style></head><body>
+<style>""" + FIRST_RUN_CSS + """</style></head><body><main class="fr-card">
+""" + BRAND_MARK + """
 <h1>Your Host isn't reachable right now</h1>
 <p>The computer your Host runs on may be asleep, turned off, or not connected to the internet.</p>
-<p>When it is back, this page opens your Host by itself. It tries again every 30 seconds.</p>
-</body></html>"""
+<p class="note">When it is back, this page opens your Host by itself. It tries again every 30 seconds.</p>
+</main></body></html>""")
 
 SERVICE_WORKER_JS = """// C-Series remote address: when a page cannot be loaded because the Host
 // is not reachable, show the offline page instead of the browser's error.

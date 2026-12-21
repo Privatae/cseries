@@ -1,19 +1,8 @@
-body { font-family: system-ui, sans-serif; max-width: 30rem; margin: 10vh auto; padding: 0 1rem; color: #1b1b1b; }
-h1 { font-size: 1.4rem; }
-h2 { font-size: 1.15rem; }
-label { display: block; margin: .8rem 0 .2rem; }
-input { width: 100%; padding: .55rem; font-size: 1rem; box-sizing: border-box; }
-button, a.button { display: block; margin-top: 1rem; padding: .6rem 1rem; font-size: 1rem; width: 100%; box-sizing: border-box; text-align: center; }
-a.button { border: 1px solid #555; border-radius: 3px; color: inherit; text-decoration: none; }
-p.note { color: #555; font-size: .9rem; }
-p#err { color: #b00020; }
-p#done { color: #1b5e20; }
-p.key { font-family: ui-monospace, monospace; font-size: 1.1rem; line-height: 1.7; background: #f4f4f4; padding: .7rem 1rem; word-spacing: .3rem; overflow-wrap: anywhere; }
-div.qr { margin: 1rem 0; }
-progress { width: 100%; height: 1.2rem; }
-details { margin-top: 1.4rem; }
-summary { cursor: pointer; color: #333; }
-ol.steps li { margin: .3rem 0; }
-ul.keys { list-style: none; padding: 0; }
-ul.keys li { border-top: 1px solid #ddd; padding: .6rem 0; }
-ul.keys li button { width: auto; margin-top: .4rem; }
+/* The unlock page's own rules. Its look is the pages before the desktop
+ * (first-run.css, copied beside this file from dashboard/base/css by
+ * vm/cloud/build-overlay.sh): that file loads first, this one after it. */
+section > p:first-child { margin-top: 4px; }
+#recovery-show .key { margin-top: 12px; }
+#download-recovery { margin-top: 8px; }
+/* "I saved it" is the step's action; the download stands beside it. */
+#download-recovery { color: #E5E7EB; background: #1A2427; border-color: #3B4C51; }

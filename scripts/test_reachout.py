@@ -347,6 +347,18 @@ def _stub_vault_and_stepup(pool: FakePool, *, codes_ok=("424242",)) -> list:
     store.list_names = list_names
     _install("server.vault", "store", store)
 
+    # add_channel runs the vault broker's own destination check before it asks
+    # for the code (server/vault/destination.py). That one is the REAL module,
+    # loaded from its file into the stub package: it needs nothing pod-only,
+    # and a stub there would be a check no test runs.
+    if not hasattr(sys.modules["server.vault"], "destination"):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "server.vault.destination", os.path.join(_ROOT, "server", "vault", "destination.py"))
+        dest = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dest)
+        _install("server.vault", "destination", dest)
+
     stepup = types.ModuleType("server.network.nac_stepup")
     remaining = set(codes_ok)
 

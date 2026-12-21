@@ -382,3 +382,68 @@ def clear_member_enrol(paths, now=None):
     except FileNotFoundError:
         return False
     return True
+
+
+# ── the local runtime, as the heartbeat reports it ──────────────────────────
+
+RUNTIME_LIB = "usr/local/lib/cseries-runtime"
+
+
+def runtime_report(paths, locked):
+    """The heartbeat's `runtime`: what the local runtime can start, read from
+    its own files with its own rules (cseries_runtime.validate.image_table),
+    so the platform sees what the runtime sees without reading anything of
+    the owner's:
+
+      images       the image families its image table pins by digest
+                   (/etc/cseries-runtime/images.json); [] without the table
+      harness_src  true when the table names the coding engines' sources,
+                   the only thing an engine is ever built from
+      engines      each coding engine the Host has enabled: "built" (an
+                   image this machine built from those sources), "unbuilt"
+                   (built at its first use) or "no-sources" (it cannot be
+                   built: a run of it fails at once); null while the vault
+                   is locked, since the runtime's state is inside it
+
+    None on a machine without the runtime, or when its code cannot be read."""
+    lib = paths.p(RUNTIME_LIB)
+    if not os.path.isdir(os.path.join(lib, "cseries_runtime")):
+        return None
+    import sys
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        from cseries_runtime import common as rc
+        from cseries_runtime import validate as rv
+    except ImportError:
+        return None
+    rp = rc.Paths(paths.root)
+    try:
+        with open(rp.images_json(), encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raw = {}
+    images, src = rv.image_table(raw)
+    out = {"images": sorted(images), "harness_src": src is not None, "engines": None}
+    if locked:
+        return out
+    try:
+        enabled = cc.read_json(rp.harnesses_json(), {}) or {}
+        built = cc.read_json(rp.built_json(), {}) or {}
+    except (OSError, ValueError):
+        return out
+    if not isinstance(enabled, dict) or not isinstance(built, dict) or \
+            not isinstance(enabled.get("enabled") or [], list):
+        return out
+    engines = {}
+    for hid in sorted(h for h in (enabled.get("enabled") or []) if h in rc.CODING_ENGINES):
+        b = built.get(hid)
+        if src is None:
+            engines[hid] = "no-sources"
+        elif isinstance(b, dict) and b.get("image") and b.get("src_sha256") == src["sha256"] \
+                and b.get("build_key") == rc.BUILD_KEY:
+            engines[hid] = "built"
+        else:
+            engines[hid] = "unbuilt"
+    out["engines"] = engines
+    return out

@@ -1,0 +1,232 @@
+/* ================================================================
+ * C-Series — the pages before the desktop
+ *
+ * Set up, sign in, passkeys and this machine (server/routes/owner.py),
+ * and a cloud machine's unlock page (vm/cloud/build-overlay.sh copies this
+ * file beside it). They load before anything else and may load where the
+ * desktop's own files are not served yet (a remote address before sign-in,
+ * the unlock page's own origin), so this file stands alone: the colours,
+ * radii and font stacks are the desktop's (tokens.css), copied by value.
+ *
+ * Mobile first: one column that fills a phone's width; on a wider screen
+ * the same column sits on a card in the middle. Inputs are 16px so a
+ * phone never zooms in on one.
+ * ================================================================ */
+
+:root {
+    --fr-ink: #0A0E0F;
+    --fr-night: #0E1416;
+    --fr-twilight: #131B1D;
+    --fr-silk: #1A2427;
+    --fr-mist: #263135;
+    --fr-mist-strong: #3B4C51;
+    --fr-paper: #E5E7EB;
+    --fr-linen: #9CA3AF;
+    --fr-ember: #4F7F6A;
+    --fr-ember-ring: rgba(79, 127, 106, 0.30);
+    --fr-dusk: #7fcfae;
+    --fr-bright: #9be3c2;
+    --fr-moss: #5fae7f;
+    --fr-clay: #e08379;
+    --fr-font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --fr-mono: "JetBrains Mono", "SF Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+    color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    background: var(--fr-ink);
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+             max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    background:
+        radial-gradient(circle 700px at 50% 110%, rgba(127, 207, 174, 0.08) 0%,
+                        rgba(127, 207, 174, 0.025) 45%, transparent 75%),
+        var(--fr-ink);
+    color: var(--fr-paper);
+    font-family: var(--fr-font);
+    font-size: 16px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+/* The column: the page's whole content. */
+.fr-card, body > main {
+    width: 100%;
+    max-width: 28rem;
+    margin: 0 auto;
+}
+
+.fr-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 4px 0 28px;
+    color: var(--fr-linen);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+}
+.fr-brand svg { flex: none; filter: drop-shadow(0 0 6px rgba(127, 207, 174, 0.35)); }
+
+h1 {
+    margin: 0 0 12px;
+    font-size: 26px;
+    font-weight: 650;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+}
+h2 {
+    margin: 28px 0 8px;
+    font-size: 18px;
+    font-weight: 600;
+}
+p { margin: 0 0 14px; }
+p.note, .note { color: var(--fr-linen); font-size: 15px; }
+a { color: var(--fr-dusk); text-underline-offset: 2px; }
+a:hover { color: var(--fr-bright); }
+strong { color: var(--fr-paper); }
+code {
+    font-family: var(--fr-mono);
+    font-size: 0.9em;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--fr-silk);
+    border: 1px solid var(--fr-mist);
+    color: var(--fr-paper);
+}
+
+label {
+    display: block;
+    margin: 16px 0 6px;
+    color: var(--fr-linen);
+    font-size: 14px;
+    font-weight: 500;
+}
+input {
+    display: block;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px 14px;
+    font: inherit;
+    font-size: 16px;
+    color: var(--fr-paper);
+    background: var(--fr-night);
+    border: 1px solid var(--fr-mist-strong);
+    border-radius: 10px;
+    outline: none;
+}
+input:focus {
+    border-color: var(--fr-ember);
+    box-shadow: 0 0 0 3px var(--fr-ember-ring);
+}
+
+button, a.button {
+    display: block;
+    width: 100%;
+    min-height: 48px;
+    margin-top: 16px;
+    padding: 12px 18px;
+    font: inherit;
+    font-size: 16px;
+    font-weight: 600;
+    text-align: center;
+    text-decoration: none;
+    color: var(--fr-paper);
+    background: var(--fr-silk);
+    border: 1px solid var(--fr-mist-strong);
+    border-radius: 10px;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+button:hover, a.button:hover { background: #223034; color: var(--fr-paper); }
+button:focus-visible, a.button:focus-visible, summary:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--fr-ember-ring);
+}
+/* The page's main action: a form's button, and the first button that
+   stands on its own. */
+form button[type="submit"], body > main > section > button:first-of-type,
+.fr-card > button:first-of-type, a.button.primary {
+    color: var(--fr-ink);
+    background: var(--fr-ember);
+    border-color: var(--fr-ember);
+}
+form button[type="submit"]:hover, body > main > section > button:first-of-type:hover,
+.fr-card > button:first-of-type:hover, a.button.primary:hover {
+    background: var(--fr-dusk);
+    border-color: var(--fr-dusk);
+    color: var(--fr-ink);
+}
+button[disabled] { opacity: 0.5; cursor: not-allowed; }
+
+details {
+    margin-top: 24px;
+    padding: 4px 16px;
+    background: var(--fr-night);
+    border: 1px solid var(--fr-mist);
+    border-radius: 12px;
+}
+details[open] { padding-bottom: 16px; }
+summary {
+    padding: 10px 0;
+    color: var(--fr-paper);
+    cursor: pointer;
+    font-weight: 500;
+}
+
+#err { color: var(--fr-clay); }
+#done { color: var(--fr-moss); }
+#err:empty, #done:empty { display: none; }
+
+/* Recovery codes and keys: easy to read, never wider than the screen. */
+ol.codes, p.key {
+    font-family: var(--fr-mono);
+    font-size: 16px;
+    line-height: 1.8;
+    padding: 12px 16px 12px 40px;
+    background: var(--fr-night);
+    border: 1px solid var(--fr-mist);
+    border-radius: 10px;
+    overflow-wrap: anywhere;
+}
+p.key { padding-left: 16px; word-spacing: 0.3rem; }
+
+ul.keys { list-style: none; padding: 0; margin: 8px 0 0; }
+ul.keys li { border-top: 1px solid var(--fr-mist); padding: 12px 0; color: var(--fr-linen); }
+ul.keys button { width: auto; min-height: 40px; margin-top: 8px; padding: 8px 14px; }
+
+ol.steps { padding-left: 22px; }
+ol.steps li { margin: 6px 0; }
+
+div.qr { margin: 16px 0; max-width: 260px; }
+div.qr svg, div.qr img, #qr svg, #qr img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 8px;
+    background: #fff;
+}
+
+progress { width: 100%; height: 10px; accent-color: var(--fr-ember); }
+
+/* A wider screen: the column sits on a card in the middle. */
+@media (min-width: 640px) {
+    body { padding-top: 10vh; }
+    .fr-card, body > main {
+        padding: 32px 36px 28px;
+        background: rgba(14, 20, 22, 0.86);
+        border: 1px solid var(--fr-mist);
+        border-radius: 16px;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.6), 0 24px 64px rgba(4, 8, 12, 0.65);
+    }
+}

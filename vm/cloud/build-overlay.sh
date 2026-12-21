@@ -115,6 +115,9 @@ add("root/etc/tmpfiles.d/privatae-host.conf", os.path.join(repo, "etc/tmpfiles.d
 # The unlock page draws the recovery key's QR code with the QR library the
 # dashboard already vendors (THIRD-PARTY-NOTICES.md).
 add("root/usr/share/cseries-cloud/unlock/qrcode.js", os.path.join(repo, "dashboard/base/js/qrcode.js"))
+# Its look is the one the Host's own set-up and sign-in pages have
+# (server/routes/owner.py inlines the same file).
+add("root/usr/share/cseries-cloud/unlock/first-run.css", os.path.join(repo, "dashboard/base/css/first-run.css"))
 files["root/etc/cseries/guest-version"] = f"cloud-{version}\n".encode()
 add("bootstrap.sh", os.path.join(repo, "vm/cloud/bootstrap.sh"))
 files["VERSION"] = f"{version}\n".encode()

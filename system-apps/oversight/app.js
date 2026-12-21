@@ -423,6 +423,20 @@
         }
         var ev = f.evidence && typeof f.evidence === 'object' ? Object.assign({}, f.evidence) : f.evidence;
         if (ev && typeof ev === 'object') delete ev.title;
+        // What the machine itself said about a listening port, in words: the two
+        // times the ledger keeps in the evidence (runtime/oversight.py
+        // mark_box_closed and the opened/changed lines). A close means the port
+        // is no longer open on the machine, so last seen stops moving.
+        if (ev && typeof ev === 'object') {
+            if (ev.box_closed_at) {
+                body.appendChild(timeField('Closed on the machine at', ev.box_closed_at));
+            }
+            if (ev.box_open_seen_at) {
+                body.appendChild(timeField('Last reported open by the machine at', ev.box_open_seen_at));
+            }
+            delete ev.box_closed_at;
+            delete ev.box_open_seen_at;
+        }
         if (ev && (typeof ev !== 'object' || Object.keys(ev).length)) {
             body.appendChild(field('Evidence', null, el('pre', 'ov-evidence', JSON.stringify(ev, null, 2))));
         }

@@ -70,7 +70,10 @@ system: true
 #   (read:inference_catalog, already declared). Once it has passed, the Keys
 #   slide says a key is optional. A slide can now do one act on the Host
 #   itself (an offer) instead of opening an app.
-version: "0.5.0"
+# 0.5.1 (2026-12-18): on a phone it renders at the phone's own width
+#   (window.mobile: responsive) instead of being drawn at its desktop width
+#   and shrunk to fit, which left its text too small to read.
+version: "0.5.1"
 window:
   title: Getting Started
   width: 560
@@ -78,6 +81,9 @@ window:
   resizable: true
   min_width: 420
   min_height: 360
+  # Phone mode: render at the phone's own width and reflow, instead of
+  # the shell's scale shim (dashboard/base/js/app-runner.js).
+  mobile: responsive
 
 # Each scope backs one declared check (steps.js). Walkthrough progress
 # rides the shell-trusted /api/appearance/layout lane (no scope — the same

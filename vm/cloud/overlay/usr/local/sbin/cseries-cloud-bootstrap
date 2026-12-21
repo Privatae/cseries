@@ -228,12 +228,38 @@ def staged_manifest(overlay, version, keys=cc.RELEASE_KEYS):
     return manifest
 
 
-def image_refs(cfg, manifest=None):
+def release_manifest(cfg, version, fetch_signed=cc.fetch_signed):
+    """The signed manifest at the release location when it is this overlay's
+    own release, else None.
+
+    A provisioner that unpacks the overlay itself and runs bootstrap.sh from
+    it, naming the Host's images in bootstrap.json, stages no manifest beside
+    the overlay (staged_manifest finds none). The local runtime's images and
+    the coding engines' sources are in that manifest alone, so without it the
+    box would come up with no image table for the runtime: no app container,
+    and no engine it could ever build. The manifest is fetched and verified
+    here for them. When the location already offers a newer release, its
+    runtime section is not this overlay's; the box then takes that release,
+    runtime included, at its next update run (cseries-cloud-update), and
+    until then the runtime has no image table."""
+    url = f"{cfg['release_base']}/{cc.MANIFEST_NAME}"
+    manifest, _, _ = fetch_signed(url, cc.KIND)
+    cc.validate_manifest(manifest)
+    if manifest["version"] != version:
+        log(f"the release location offers {manifest['version']}, this overlay is {version}: "
+            "the local runtime's images come with the update to it")
+        return None
+    return manifest
+
+
+def image_refs(cfg, manifest=None, version=None, fetch_signed=cc.fetch_signed):
     """(host ref, postgres ref, bastion min_version, more lines) for the
     images to run; the more lines are the rest of what cseries-guest configure
-    takes: the local runtime's images, from the signed manifest ("" without
-    one), and the remote-access door's image (door=), where the images name
-    one (cc.door_lines)."""
+    takes: the local runtime's images, from the signed manifest, and the
+    remote-access door's image (door=), where the images name one
+    (cc.door_lines). With bootstrap.json's images and no manifest staged, the
+    runtime's come from this overlay's release (release_manifest); from an
+    image archive (a test box) they come only from a staged manifest."""
     if cfg["image_archive"]:
         a = cfg["image_archive"]
         which = [w for w in ("host", "postgres", "door") if w in a]
@@ -251,6 +277,8 @@ def image_refs(cfg, manifest=None):
         door = f"door={refs[2]}\n" if "door" in a else ""
         return refs[0], refs[1], cc.BASTION_MIN_VERSION, cc.runtime_lines(manifest) + door
     if cfg["images"]:
+        if manifest is None and version is not None:
+            manifest = release_manifest(cfg, version, fetch_signed)
         return (cc.pinned(cfg["images"]["host"]), cc.pinned(cfg["images"]["postgres"]),
                 cc.BASTION_MIN_VERSION, cc.runtime_lines(manifest) + cc.door_lines(cfg["images"]))
     if manifest is None:
@@ -493,7 +521,7 @@ def run_bootstrap(overlay):
         sh(["/usr/local/sbin/cseries-build-user"])
         sh(["systemctl", "enable", "--now", "cseries-runtime.socket", "cseries-squid.service"])
         step = "host"
-        host_ref, pg_ref, min_bastion, runtime = image_refs(cfg, manifest)
+        host_ref, pg_ref, min_bastion, runtime = image_refs(cfg, manifest, version)
         start_host(host_ref, pg_ref, version, relabel, runtime, cc.host_limit_lines(paths))
         step = "door"
         sh(["systemctl", "enable", "--now", "cseries-door-helper.socket",

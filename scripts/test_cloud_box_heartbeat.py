@@ -314,4 +314,55 @@ check(ho(opener=opener_of(Status(200, b'{"setup_needed": "no"}'))) is None and
       ho(opener=opener_of(exc=OSError("refused"))) is None,
       "anything else, or no answer, is no answer")
 
+# runtime: what the local runtime can start, read from its own files with its
+# own rules, so a machine whose runtime has no engine sources (every coding
+# run then fails at once) shows it in the heartbeat.
+with tempfile.TemporaryDirectory() as tmp:
+    os.makedirs(os.path.join(tmp, "usr/local/lib"))
+    os.symlink(os.path.join(ROOT, "vm/runtime/lib"), os.path.join(tmp, "usr/local/lib/cseries-runtime"))
+    paths = cc.Paths(tmp)
+    rr = getattr(hb.cm, "runtime_report", None)
+    report = (lambda locked=False: rr(paths, locked)) if rr else (lambda locked=False: "no runtime_report")
+    etc = os.path.join(tmp, "etc/cseries-runtime")
+    state = os.path.join(tmp, "var/lib/cseries-runtime")
+    os.makedirs(etc)
+    os.makedirs(state)
+    check(report() == {"images": [], "harness_src": False, "engines": {}},
+          "runtime: no image table, nothing enabled: no images, no sources", report())
+    PY = "ghcr.io/privatae/cseries-app-runtime-python@sha256:" + "1" * 64
+    with open(os.path.join(etc, "images.json"), "w") as f:
+        json.dump({"images": {"python": PY}}, f)
+    with open(os.path.join(state, "harnesses.json"), "w") as f:
+        json.dump({"enabled": ["browser", "claude-code", "codex"]}, f)
+    check(report() == {"images": ["python"], "harness_src": False,
+                       "engines": {"claude-code": "no-sources", "codex": "no-sources"}},
+          "runtime: a table without the engines' sources says no-sources for every enabled engine", report())
+    with open(os.path.join(etc, "images.json"), "w") as f:
+        json.dump({"images": {"python": PY, "browser": "not-pinned"},
+                   "harness_src": {"url": "https://example.test/cseries-harness-src-9.9.9.tar.gz",
+                                   "sha256": "2" * 64}}, f)
+    sys.path.insert(0, os.path.join(ROOT, "vm/runtime/lib"))
+    from cseries_runtime import common as RC  # noqa: E402
+    with open(os.path.join(state, "built.json"), "w") as f:
+        json.dump({"claude-code": {"image": "f" * 64, "src_sha256": "2" * 64, "built_at": 1,
+                                   "build_key": RC.BUILD_KEY},
+                   "codex": {"image": "e" * 64, "src_sha256": "3" * 64, "built_at": 1,
+                             "build_key": RC.BUILD_KEY}}, f)
+    check(report() == {"images": ["python"], "harness_src": True,
+                       "engines": {"claude-code": "built", "codex": "unbuilt"}},
+          "runtime: built from these sources is built, from other sources unbuilt; an image not "
+          "pinned by digest is not counted", report())
+    check(report(locked=True) == {"images": ["python"], "harness_src": True, "engines": None},
+          "runtime: while the vault is locked the engines are not read (their state is inside it)",
+          report(locked=True))
+    with open(os.path.join(state, "built.json"), "w") as f:
+        f.write("not json")
+    check(report()["engines"] is None and report()["harness_src"] is True,
+          "runtime: an unreadable build record reports no engines rather than failing the heartbeat", report())
+    hb._quiet = lambda cmd, timeout=20: None
+    hb.host_health = lambda: "down"
+    body = hb.collect(paths, {"machine_id": MID, "heartbeat_url": "https://127.0.0.1:9/never"}, now=1767323045)
+    check(body.get("runtime") == report() and len(hb.encode(body)) < 16 * 1024,
+          "the heartbeat carries runtime on a machine with the runtime", body.get("runtime"))
+
 sys.exit(failed)

@@ -41,7 +41,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -84,18 +83,19 @@ check("only this gate's own older images are replaced",
 if not shutil.which("docker") or subprocess.run(["docker", "version"], capture_output=True).returncode != 0:
     print("cannot run: docker is not reachable")
     sys.exit(3)
-if subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode != 0:
-    # Built from this tree, in a context of just the files it copies.
-    ctx = Path(tempfile.mkdtemp(prefix="carry-pgctx-"))
-    for f in _PG_FILES:
-        shutil.copy(ROOT / f, ctx / f)
-    print(f"building {IMAGE} from Dockerfile.postgres")
-    b = subprocess.run(["docker", "build", "-q", "-f", str(ctx / "Dockerfile.postgres"), "-t", IMAGE, str(ctx)],
-                       capture_output=True, text=True)
-    shutil.rmtree(ctx, ignore_errors=True)
-    if b.returncode != 0:
-        print(f"FAIL: the database image did not build: {b.stderr.strip()[-400:]}")
-        sys.exit(1)
+# Built from this tree, in a context of just the files it copies, when the tag
+# is not there yet. Two jobs on one Docker daemon can both find it missing: the
+# one that tags second is told "already exists", and gate_image takes the image
+# the other built (the tag is the content hash).
+sys.path.insert(0, str(ROOT / "scripts"))
+import gate_image  # noqa: E402
+
+_ok, _how = gate_image.ensure_image(IMAGE, ROOT, _PG_FILES, prefix="carry-pgctx-")
+if not _ok:
+    print(f"FAIL: the database image did not build: {_how}")
+    sys.exit(1)
+print(f"database image {IMAGE}: {_how}")
+if _how != gate_image.PRESENT:
     # A new image replaces this gate's older ones (CSERIES_GATE_KEEP_OLD_IMAGES=1
     # keeps them).
     listed = subprocess.run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"],

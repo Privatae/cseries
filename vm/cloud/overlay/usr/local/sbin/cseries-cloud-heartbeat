@@ -11,7 +11,8 @@ The body, compact JSON:
    disk:{state_free_bytes, root_free_bytes}, cert:{not_after},
    backup:{last_ok_at, paused}, patches:{pending_security, reboot_required,
    last_upgrade_at}, uptime_s,
-   vault:{state, since}, access_log:{count, head, mismatch}, setup:{done}}
+   vault:{state, since}, access_log:{count, head, mismatch}, setup:{done},
+   runtime:{images, harness_src, engines}}
 
 vault.state is "locked", "open" or "absent" (a machine built before the
 vault); since is when it entered that state, or null. access_log is how far
@@ -25,6 +26,13 @@ owner, then true, and stays true while the vault is locked
 the unlock page for as long as it is false, and the platform drops its copy
 of the code at the first heartbeat that says true. A machine without a vault
 sends no `setup`: it takes no handoff.
+
+runtime is what the local runtime can start (cseries_machine.runtime_report):
+the image families its image table pins, whether the table names the coding
+engines' sources (without them no engine can be built, and a coding run fails
+at once), and each enabled coding engine's image as "built", "unbuilt" or
+"no-sources" (engines is null while the vault is locked). A machine without
+the runtime sends no `runtime`.
 
 backup.paused is true when the Host's newest finished backup run took no
 backup because it had nobody to encrypt to (no_recipient) or nowhere it may
@@ -195,6 +203,9 @@ def collect(paths, cfg, now=None):
     setup = cm.setup_report(paths, cv.Vault(paths), ask=host_owner)
     if setup is not None:
         body["setup"] = setup
+    runtime = cm.runtime_report(paths, locked)
+    if runtime is not None:
+        body["runtime"] = runtime
     return body
 
 

@@ -22,23 +22,11 @@ const Presence = (() => {
         const node = el();
         if (!node) return;
         try {
-            // read:session is gated (server/routes/entity.py:40), so this
-            // carries the shell's own scoped token. A 401 means the kernel
-            // secret rotated under us (container restart invalidates every
-            // token) — re-mint once and retry, rather than polling a dead
-            // token every 8s until the tab is reloaded.
-            let r = await fetch('/api/entity/state', {
-                credentials: 'same-origin',
-                headers: ShellToken.headers(),
-            });
-            if (r.status === 401) {
-                await ShellToken.retry();
-                r = await fetch('/api/entity/state', {
-                    credentials: 'same-origin',
-                    headers: ShellToken.headers(),
-                });
-            }
-            if (!r.ok) return;
+            // read:session is gated (server/routes/entity.py, GET /state), so this
+            // goes through the shell's own scoped token: sent only once the
+            // token is there, re-minted once on a 401 (shell-token.js).
+            const r = await ShellToken.fetch('/api/entity/state');
+            if (!r || !r.ok) return;
             const s = await r.json();
             render(node, s);
         } catch (_) {

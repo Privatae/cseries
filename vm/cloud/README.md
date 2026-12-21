@@ -48,7 +48,13 @@ drops IPv6 from that bridge, routes nothing out of or into
 that network, and its bridge table lets a frame between two of its ports
 through only to or from the Host. The images are the release's, pinned by
 digest in `/etc/cseries-runtime/images.json` (`cseries-guest configure`
-writes it from the signed manifest); the coding engines are built on the box
+writes it from the signed manifest; a bootstrap run from an overlay the
+provisioner unpacked, with no manifest beside it, fetches the release's
+manifest for it, and the daily update run writes it again for the installed
+release whenever it is not the one that release pins). The heartbeat's
+`runtime` says what the runtime can start: the families pinned, whether the
+engines' sources are named, and each enabled engine as built, unbuilt or
+no-sources. The coding engines are built on the box
 from the release's pinned sources, as the unprivileged user `cseries-build`
 (uid 199999) with rootless podman in a network namespace of its own, and
 door.nft lets that user reach the plain proxy and nothing else. At each start

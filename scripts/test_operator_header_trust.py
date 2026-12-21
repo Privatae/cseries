@@ -697,6 +697,13 @@ os.environ["HTTP_PROXY"] = os.environ["http_proxy"] = f"http://127.0.0.1:{_px.se
 os.environ["HTTPS_PROXY"] = os.environ["https_proxy"] = os.environ["HTTP_PROXY"]
 os.environ["NO_PROXY"] = os.environ["no_proxy"] = \
     "localhost,127.0.0.1,::1,.svc,.svc.cluster.local,.cluster.local,rebind.test"
+# The third parties here answer from a documentation range (203.0.113.0/24),
+# which stands for the internet in this test. A call aiohttp dials direct (a
+# NO_PROXY host: rebind.test) is held to the broker's internet-only floor
+# (server/vault/destination.py), which would otherwise refuse that range at
+# the hop check and hide the check this test is for: a name that answers its
+# public address to the hop check and loopback to the connect.
+os.environ["CSERIES_EGRESS_TEST_NETS"] = "203.0.113.0/24"
 
 from server.vault import authz  # noqa: E402
 

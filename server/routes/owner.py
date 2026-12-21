@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import html
 import logging
+import re
+from pathlib import Path
 
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -19,32 +21,46 @@ from server import cloud_machine, home_origin, owner_login, owner_passkeys, trus
 from server.home_origin import HOME
 from server.middleware.localhost_only import DOOR_PATH, _unmap_v4
 from server.middleware.owner_session import (_cookie, door_decision, join_url, live_session,
-                                              own_app_origin, request_host)
+                                              own_app_origin, real_use, request_host)
 
 router = APIRouter()
 logger = logging.getLogger("cseries.owner_login")
 
+# The pages before the desktop share one stylesheet with the cloud machine's
+# unlock page (dashboard/base/css/first-run.css: the desktop's colours, a
+# phone-width column). Inlined, because before sign-in, and on the remote
+# address, the desktop's own files are not served to the visitor.
+_STYLE_PATH = Path(__file__).resolve().parents[2] / "dashboard" / "base" / "css" / "first-run.css"
+try:
+    # Comments are for the file's readers, not every page's bytes: dropped
+    # when the sheet is inlined (no CSS string in it holds "/*").
+    FIRST_RUN_CSS = re.sub(r"/\*.*?\*/", "", _STYLE_PATH.read_text(encoding="utf-8"), flags=re.S)
+except OSError:  # a tree without the dashboard: the pages still work, unstyled
+    logger.warning("first-run stylesheet missing at %s", _STYLE_PATH)
+    FIRST_RUN_CSS = ""
+
+# The C-Series mark, as the taskbar draws it (dashboard/base/index.html), in
+# presentation attributes so a page whose policy refuses inline style can use it.
+BRAND_MARK = ('<div class="fr-brand"><svg viewBox="-0.5 -0.5 17 21" width="18" height="23" '
+              'aria-hidden="true"><rect x="0" y="0" width="16" height="4" rx="1.5" fill="none" '
+              'stroke="#4F7F6A" stroke-width="1"/><rect x="0" y="8" width="16" height="4" rx="1.5" '
+              'fill="#9be3c2"/><rect x="0" y="16" width="16" height="4" rx="1.5" fill="none" '
+              'stroke="#4F7F6A" stroke-width="1"/></svg><span>C-Series</span></div>')
+
 _PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0A0E0F">
 <title>{title} · C-Series</title>
-<style>
- body{{font-family:system-ui,sans-serif;max-width:24rem;margin:12vh auto;padding:0 1rem;color:#1b1b1b}}
- h1{{font-size:1.4rem}} label{{display:block;margin:.8rem 0 .2rem}}
- input{{width:100%;padding:.55rem;font-size:1rem;box-sizing:border-box}}
- button{{margin-top:1.2rem;padding:.6rem 1rem;font-size:1rem;width:100%}}
- p.note{{color:#555;font-size:.9rem}} p#err{{color:#b00020}} p#done{{color:#1b5e20}}
- details{{margin-top:1.4rem}} summary{{cursor:pointer;color:#333}}
- ol.codes{{font-family:ui-monospace,monospace;font-size:1.05rem;line-height:1.8;background:#f4f4f4;
-          padding:.6rem 1rem .6rem 2.4rem}}
- ul.keys{{list-style:none;padding:0}} ul.keys li{{border-top:1px solid #ddd;padding:.6rem 0}}
- ul.keys button{{margin-top:.4rem;width:auto}}
-</style></head><body>
+<style>{style}</style></head><body>
+<main class="fr-card">
+{brand}
 <h1>{title}</h1>
 {intro}
 {body}
 <p id="done" role="status"></p>
 <p id="err" role="alert"></p>
+</main>
 <script>{script}</script></body></html>"""
 
 # The pages' script, passed to _PAGE as a value, so its braces are its own.
@@ -233,8 +249,8 @@ def _form_html(action: str, fields: str, button: str) -> str:
 
 
 def _page(title: str, intro: str, body: str, extra_script: str = "") -> HTMLResponse:
-    return HTMLResponse(_PAGE.format(title=title, intro=intro, body=body,
-                                     script=_SCRIPT + extra_script),
+    return HTMLResponse(_PAGE.format(title=title, intro=intro, body=body, style=FIRST_RUN_CSS,
+                                     brand=BRAND_MARK, script=_SCRIPT + extra_script),
                         headers={"Cache-Control": "no-store"})
 
 
@@ -296,7 +312,7 @@ def _text(body: dict, key: str) -> str:
 
 def _unlock_link(st: dict | None, text: str) -> str:
     url = cloud_machine.unlock_url(st)
-    return f'<p><a href="{html.escape(url, quote=True)}">{text}</a></p>' if url else ""
+    return f'<p><a class="button primary" href="{html.escape(url, quote=True)}">{text}</a></p>' if url else ""
 
 
 def _remote_refusal() -> HTMLResponse:
@@ -451,6 +467,10 @@ async def passkey_page(request: Request):
         return _no_store(RedirectResponse("/setup" if owner_login.needs_setup() else "/login",
                                           status_code=303))
     passkeys, codes = await _passkeys_and_codes()
+    # A check asks only this address's passkeys (owner_passkeys.step_up_options:
+    # a passkey's relying party is the address it was made on), so Confirm is
+    # offered only when this address has one.
+    here = await owner_passkeys.passkey_count(owner_login._pool(), HOME) if passkeys else 0
     codes_html = ('<div id="codes" hidden><p>Your recovery codes. Each one signs you in once, '
                   'if you no longer have a passkey. Keep them somewhere safe: this Host shows them '
                   'only now.</p><ol id="code-list" class="codes"></ol></div>')
@@ -463,6 +483,19 @@ async def passkey_page(request: Request):
                  'someone learns is not enough to get in, and every other session is signed '
                  'out.</p>')
         body = _ADD_CODE_BOX + '<button id="add" type="button">Add a passkey</button>' + codes_html + end_others
+    elif not here:
+        # Every passkey was made on the remote address and answers only
+        # there. Adding one for this address asks a check first, which a
+        # recovery-code sign-in gives (it lands on this page): the way back.
+        intro = (f'<p class="note">This Host has {passkeys} passkey{"" if passkeys == 1 else "s"} '
+                 f'and {codes} unused recovery code{"" if codes == 1 else "s"}.</p>'
+                 '<p>Your passkeys were all made on this Host&#39;s remote address, and a passkey '
+                 'works only on the address it was made on, so none of them can confirm here. To '
+                 'add one for this address, sign in at /login with one of your recovery codes, '
+                 'then add it on this page.</p>')
+        body = (_ADD_CODE_BOX + '<button id="add" type="button">Add a passkey for this address</button>'
+                '<button id="new-codes" type="button">Make new recovery codes</button>' + codes_html
+                + await _passkey_list(passkeys) + end_others)
     else:
         intro = (f'<p class="note">This Host has {passkeys} passkey{"" if passkeys == 1 else "s"} '
                  f'and {codes} unused recovery code{"" if codes == 1 else "s"}.</p>')
@@ -842,8 +875,10 @@ def _no_store(resp):
 
 @router.get("/__host/renew", include_in_schema=False)
 async def host_renew(request: Request):
-    """204 while this origin's session is live, else 401 (app-frame-init.js)."""
-    email, _token = await live_session(request.scope)
+    """204 while this origin's session is live, else 401 (session-keeper.js,
+    app-frame-init.js). Asking extends nothing; the desktop's real-use report
+    (`?use=1`, owner_session.real_use) restarts the idle hour."""
+    email, _token = await live_session(request.scope, use=real_use(request.scope))
     return _no_store(Response(status_code=204 if email else 401))
 
 

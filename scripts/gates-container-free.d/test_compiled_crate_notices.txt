@@ -1,0 +1,19 @@
+# What the native wheels compile in is listed with its licence. The Rust
+# crates (tree-sitter-language-pack, hf-xet, cryptography, jiter, pydantic_core,
+# rpds-py, watchfiles, pytakumi, tiktoken, fastuuid) are in
+# third_party/licenses/<wheel>-crates.txt, written by scripts/crate_notices.py
+# from the wheel's own SBOM, or from Cargo.toml and Cargo.lock for the two
+# wheels with no SBOM. Each file is whole, section 3 of THIRD-PARTY-NOTICES.md
+# names it at the wheel's version with the right crate count, and a crate under
+# the MPL-2.0 alone has its source location and licence text in NOTICE; a
+# copyleft option among permissive ones has its choice recorded there. The C
+# libraries (libxml2, libxslt, zlib and libiconv in lxml, libuv in uvloop,
+# llhttp and http-parser in httptools, libsodium in PyNaCl, libffi in cffi) and
+# the OpenSSL in cryptography each have their text in third_party/licenses, a
+# mention at their version in section 3, a row in SOURCES.md section 14, and
+# libiconv (LGPL) its source location in NOTICE. The file half of the image
+# check too (scripts/check_notices_wheel_versions.py, which the smoke test runs
+# inside the built image against the installed versions): section 3 is read
+# whole, and the check refuses a wrong version, a package the image lacks and
+# a dropped entry. Reads files, no network.
+test_compiled_crate_notices.py

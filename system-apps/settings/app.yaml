@@ -191,7 +191,10 @@ system: true
 #   throw, so the tab said "Shell not reachable" and the other two did
 #   nothing; it now asks the desktop (cseries:layout, cseries:wallpaper-changed,
 #   cseries:boot-screen), which takes them from this window's frame only.
-version: "3.18.2"
+# 3.18.3 (2026-12-18): on a phone it renders at the phone's own width
+#   (window.mobile: responsive) instead of being drawn at its desktop width
+#   and shrunk to fit, which left its text too small to read.
+version: "3.18.3"
 # Environment-catalog facts (host-facing, code-true). Source for the L1
 # topology block + describe_app — NOT a surface_role body (this is a control
 # panel, not a conversational surface): what_it_is/user_path only.
@@ -218,6 +221,9 @@ window:
   resizable: true
   min_width: 560
   min_height: 400
+  # Phone mode: render at the phone's own width and reflow, instead of
+  # the shell's scale shim (dashboard/base/js/app-runner.js).
+  mobile: responsive
 
 permissions:
   - read:session

@@ -99,7 +99,7 @@ ARG TARGETARCH
 ARG CLAUDE_AGENT_SDK_VERSION=0.2.163
 ARG CLAUDE_AGENT_SDK_SHA256=260cb955d237b7e1897f1dbf9ee5efbf815d8622d0c7459a05409c56432d8501
 ARG CLAUDE_AGENT_SDK_SHA256_ARM64=e3be00eeb9fc156a3308a2e8fb58390768fdcb2ff16683fac385b4d98e99233c
-COPY requirements.txt /build/requirements.txt
+COPY requirements.txt constraints.txt /build/
 RUN case "${TARGETARCH:-amd64}" in \
         amd64) WARCH=x86_64; WSHA="${CLAUDE_AGENT_SDK_SHA256}" ;; \
         arm64) WARCH=aarch64; WSHA="${CLAUDE_AGENT_SDK_SHA256_ARM64}" ;; \
@@ -110,7 +110,7 @@ RUN case "${TARGETARCH:-amd64}" in \
     && WHL="/build/sdk/claude_agent_sdk-${CLAUDE_AGENT_SDK_VERSION}-py3-none-manylinux_2_17_${WARCH}.whl" \
     && test "$(ls /build/sdk)" = "$(basename "$WHL")" \
     && echo "${WSHA}  $WHL" | sha256sum -c - \
-    && pip install --no-cache-dir --prefix=/install -r /build/requirements.txt "$WHL" \
+    && pip install --no-cache-dir --prefix=/install -r /build/requirements.txt -c /build/constraints.txt "$WHL" \
     && rm -rf /build/sdk
 
 # Code search's tree-sitter parsers, in the image. tree-sitter-language-pack
@@ -208,6 +208,11 @@ COPY scripts/turn_source.py /app/scripts/turn_source.py
 # ...and the tool code through tools_source: runtime/tools.py and the
 # tools_<category> modules split out of it.
 COPY scripts/tools_source.py /app/scripts/tools_source.py
+# The smoke test execs this in the built image: section 3 of THIRD-PARTY-NOTICES.md
+# names each package at a version, and a package no file pins installs at the
+# newest release, so the notices can name a version the image does not have.
+# It reads the real versions with importlib.metadata and fails naming both.
+COPY scripts/check_notices_wheel_versions.py /app/scripts/check_notices_wheel_versions.py
 COPY scripts/test_transcript_format.py /app/scripts/test_transcript_format.py
 COPY scripts/test_picture_fit_image.py /app/scripts/test_picture_fit_image.py
 # Factory-build gate: the smoke suite execs this in-image (plan→gate→build over

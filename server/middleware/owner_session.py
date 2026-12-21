@@ -85,15 +85,89 @@ def request_host(scope) -> str:
     return app_origin.browser_host(scope.get("headers") or ())
 
 
-async def live_session(scope) -> tuple[str | None, str | None]:
+async def live_session(scope, use: bool = False) -> tuple[str | None, str | None]:
     """(email, token) for the first cookie value that is a live session on
-    this request's host, else (None, None)."""
+    this request's host, else (None, None). `use`: this request is the
+    person's own use (real_use), which restarts the session's idle hour;
+    nothing else does (owner_login.session_email)."""
     host = request_host(scope)
     for value in _cookies(scope):
-        email = await owner_login.session_email(value, host)
+        email = await owner_login.session_email(value, host, use=use)
         if email:
             return email, value
     return None, None
+
+
+# The desktop's report of the person's own input (session-keeper.js USE_PATH).
+REAL_USE_PATH = "/__host/renew"
+
+
+def user_navigation(scope) -> bool:
+    """Whether this request is the person opening a page themselves: a
+    top-level GET the browser marks as a navigation of a document that a user
+    activation started (Sec-Fetch-Mode navigate, Sec-Fetch-Dest document,
+    Sec-Fetch-User ?1), from this same origin or typed/bookmarked (Sec-Fetch-
+    Site same-origin or none). No page script can set these headers, a fetch,
+    a frame or a prefetch never carries all three, and a navigation a script
+    starts without the person's activation carries no Sec-Fetch-User. Such a
+    load is real use (session_email `use`) on the session of the host it is
+    for, an app origin's included (written on its desktop session too).
+
+    A request with no fetch metadata does NOT count here, unlike real_use:
+    with nothing from the browser, any request that holds the cookie would
+    pass for a page the person opened."""
+    if scope.get("type") != "http" or scope.get("method") != "GET":
+        return False
+    return (_header(scope, b"sec-fetch-mode").strip().lower() == "navigate"
+            and _header(scope, b"sec-fetch-dest").strip().lower() == "document"
+            and _header(scope, b"sec-fetch-user").strip() == "?1"
+            and _header(scope, b"sec-fetch-site").strip().lower() in ("same-origin", "none"))
+
+
+def real_use(scope) -> bool:
+    """Whether this request is the desktop's report that the person used the
+    Host: GET /__host/renew?use=1, sent by session-keeper.js only after the
+    browser recorded their own key press, click or bringing the window to the
+    front, at most once a minute.
+
+    It counts only from a page on the same origin, and never on an app origin.
+    An app origin holds an app's own code (every isolated app is framed from
+    one), and an app's page there could otherwise keep the session alive by
+    itself; what the person types in an isolated app reaches the desktop as the
+    browser's user activation, and the desktop reports it, which keeps the app
+    origin's session too (it lives on its desktop session's clock). The page
+    is judged by what the browser itself says and no page script can set:
+    Sec-Fetch-Site must be same-origin (an app origin of this Host is the same
+    SITE, never the same origin), and an Origin, when sent, must name the host
+    the request was addressed to. A caller sending neither (a script, a test,
+    an old browser) holds the cookie itself and is believed, the same posture
+    as the token mints (routes/applications.py _refuse_cross_origin_browser)."""
+    if scope.get("type") != "http" or scope.get("method") != "GET" \
+            or (scope.get("path") or "") != REAL_USE_PATH:
+        return False
+    query = (scope.get("query_string") or b"").decode("latin-1")
+    if "use=1" not in query.split("&"):
+        return False
+    host = request_host(scope)
+    if app_origin.classify(host).kind not in (app_origin.DESKTOP, app_origin.OTHER):
+        return False
+    sfs = _header(scope, b"sec-fetch-site").strip().lower()
+    if sfs and sfs != "same-origin":
+        return False
+    origin = None
+    for key, value in scope.get("headers") or ():
+        if key == b"origin":
+            origin = value.decode("latin-1").strip()
+            break
+    if origin is not None:
+        from urllib.parse import urlsplit
+        try:
+            origin_host = (urlsplit(origin).hostname or "").lower()
+        except ValueError:
+            origin_host = ""
+        if not origin_host or origin_host != host:
+            return False
+    return True
 
 
 def own_app_origin(host: str) -> bool:
@@ -312,6 +386,11 @@ class OwnerSessionGate:
 
         client = _unmap_v4((scope.get("client") or (None,))[0])
         path = scope.get("path") or ""
+        navigated = user_navigation(scope)
+        if navigated and client in LOOPBACK_HOSTS and not home_origin.is_remote_host(request_host(scope)):
+            # A page the person opened on this machine passes below without a
+            # session check; its session's idle hour restarts all the same.
+            await live_session(scope, use=True)
         if (client in LOOPBACK_HOSTS and not home_origin.is_remote_host(request_host(scope))) \
                 or path in OWNER_PUBLIC_PATHS or is_oauth_callback(path):
             return await self.app(scope, receive, send)
@@ -321,7 +400,7 @@ class OwnerSessionGate:
             # decides, and passes only the few routes it may use.
             return await self.app(scope, receive, send)
 
-        email, _token = await live_session(scope)
+        email, _token = await live_session(scope, use=navigated)
         if email:
             headers = [(k, v) for k, v in scope.get("headers") or () if k != _IDENTITY_HEADER]
             headers.append((_IDENTITY_HEADER, email.encode("latin-1")))

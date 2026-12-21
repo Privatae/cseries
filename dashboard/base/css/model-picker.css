@@ -537,3 +537,22 @@ button.mp-prov-card.mp-prov-dim { cursor: pointer; }   /* keyless card opens Key
 .mp-local-server code { font-size: 12px; }
 .mp-local-server-add { display: flex; gap: 6px; }
 .mp-local-server-add input { flex: 1 1 auto; min-width: 0; }
+
+/* ── A phone (the Orchestrator renders at the phone's own width: its
+      window.mobile is responsive). Every row stacks into one column and no
+      control keeps a desktop minimum width, so nothing runs past the card
+      or the screen. ── */
+@media (max-width: 560px) {
+    .mp-controls,
+    .mp-role-head,
+    .mp-route-card { grid-template-columns: minmax(0, 1fr); }
+    .mp-role-field .cseries-select,
+    .mp-models-prov-label .cseries-select,
+    .mp-image-controls .mp-image-model,
+    .mp-image-controls .mp-image-base { min-width: 0; width: 100%; }
+    .mp-role-field { flex: 1 1 100%; }
+    .mp-manual-model { display: flex; flex-wrap: wrap; }
+    .mp-manual-model .cseries-input { width: 100%; }
+    .mp-mx-cell .mp-mx-model { max-width: 160px; }
+    .mp-table-wrap { -webkit-overflow-scrolling: touch; }
+}

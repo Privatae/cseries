@@ -1,0 +1,4 @@
+# With no egress proxy (a C-Series Host), the credential broker refuses a
+# model- or app-chosen URL whose name or literal is on the owner's network,
+# on every hop and at the connect, so the address checked is the one dialled.
+test_vault_broker_internal_names.py

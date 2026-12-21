@@ -106,7 +106,12 @@ system: true
 #   person lands on the right form instead of the Providers list.
 #   A view never replaces a window already open, and a filled-in name that
 #   already holds a key says sealing replaces it.
-version: "0.6.2"
+# 0.6.3 (2026-12-18): on a phone it renders at the phone's own width
+#   (window.mobile: responsive) instead of being drawn at its desktop width
+#   and shrunk to fit, which left its text too small to read. On a phone the
+#   section menu is a row of tabs across the top, the section gets the whole
+#   width under it, and a row's buttons wrap under its name.
+version: "0.6.3"
 # Environment-catalog facts (host-facing, code-true). Source for the L1
 # topology block + describe_app — this is a control panel, not a conversational
 # surface, so: what_it_is / user_path only.
@@ -135,6 +140,9 @@ window:
   resizable: true
   min_width: 520
   min_height: 380
+  # Phone mode: render at the phone's own width and reflow, instead of
+  # the shell's scale shim (dashboard/base/js/app-runner.js).
+  mobile: responsive
 
 permissions:
   - read:vault

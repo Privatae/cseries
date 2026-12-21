@@ -736,14 +736,13 @@ _image = os.environ.get("PEER_TEST_PG_IMAGE") or next(
     (i for i in ("cseries-postgres:smoke", _carry) if _have(i)), "")
 if not _image:
     _image = _carry
-    with tempfile.TemporaryDirectory(prefix="reap-pgctx-") as ctx:
-        for f in _PG_FILES:
-            shutil.copy(ROOT / f, Path(ctx) / f)
-        print(f"building {_image} from Dockerfile.postgres")
-        b = subprocess.run(["docker", "build", "-q", "-f", str(Path(ctx) / "Dockerfile.postgres"),
-                            "-t", _image, ctx], capture_output=True, text=True)
-    if b.returncode != 0:
-        print(f"FAIL: the database image did not build: {b.stderr.strip()[-400:]}")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import gate_image  # noqa: E402
+    # Another gate may build the same tag at the same moment; gate_image takes
+    # the image it built (the tag is the content hash).
+    _ok, _how = gate_image.ensure_image(_image, ROOT, _PG_FILES, prefix="reap-pgctx-")
+    if not _ok:
+        print(f"FAIL: the database image did not build: {_how}")
         sys.exit(1)
 elif not _have(_image):
     print(f"FAIL: PEER_TEST_PG_IMAGE={_image} is not here")

@@ -73,6 +73,9 @@ Scenarios, each at both sizes:
   A8, A9: a failure followed by more than a hundred calls that went well
      still shows amber and is listed; a reload in a silence after words is
      never "Writing" until words arrive after it.
+  A10: a reload mid-turn re-joins the turn on the blank page; when that
+     stream then dies with the connection, the network coming back re-joins
+     it again.
 
 Screenshots go to SHOTS_DIR (a mkdtemp removed on a pass when unset):
 <scene>-phone.png and <scene>-desktop.png.
@@ -1579,7 +1582,7 @@ BACK = "[data-face-side='back']"
 CONV = f"{BACK} .cbody[data-book-nudges]"
 
 
-def wait_for(cond, secs=10.0, step=0.1):
+def wait_for(cond, secs=WAIT_S, step=0.1):
     end = time.time() + secs
     while time.time() < end:
         try:
@@ -1691,8 +1694,8 @@ def set_aside_asks(page, wait_ms=2_500):
 def open_cards(page, base, view=None, asks=False):
     reset()
     url = f"{base}/system-apps/circles/index.html" + (f"#view={view}" if view else "")
-    page.goto(url, wait_until="domcontentloaded", timeout=15_000)
-    expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+    page.goto(url, wait_until="domcontentloaded", timeout=WAIT_MS)
+    expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
     if not asks:
         set_aside_asks(page)
 
@@ -1708,10 +1711,10 @@ def hold(page, key, phone):
         # which only after it has: read in between, the click below lands on
         # a card held by then and turns it (seen once under the full gate's
         # load: your card turned to its front, and the back's tabs hid).
-        expect(page.locator("[data-hold]")).not_to_have_attribute("data-hold", "", timeout=10_000)
+        expect(page.locator("[data-hold]")).not_to_have_attribute("data-hold", "", timeout=WAIT_MS)
     if phone or page.locator("[data-hold]").get_attribute("data-hold") != key:
         page.locator(f"[data-card='{key}']").click()
-    expect(page.locator(f"{CARD}[data-card3d='{key}']")).to_be_visible(timeout=5_000)
+    expect(page.locator(f"{CARD}[data-card3d='{key}']")).to_be_visible(timeout=WAIT_MS)
 
 
 def side(page):
@@ -1751,7 +1754,7 @@ def scenario_deck(page, base, size):
            "group:grp-book"} <= set(order), repr(order))
     check(f"D ({size}): Juno and Kestrel are on their people's backs, not cards of their own",
           "host:42" not in order and "host:43" not in order, repr(order))
-    expect(page.locator("[data-door-kind='endpoint_request']")).to_contain_text("Priya Shah", timeout=5_000)
+    expect(page.locator("[data-door-kind='endpoint_request']")).to_contain_text("Priya Shah", timeout=WAIT_MS)
     expect(page.locator("[data-door-kind='found_host']")).to_contain_text("Lark")
     check(f"D ({size}): waiting lists the decisions, the draft and the door",
           wait_for(lambda: {"decision:501", "decision:502", "draft:62"}
@@ -1783,7 +1786,7 @@ def scenario_deck(page, base, size):
         # One conversation: the back opens on a blank page with a
         # greeting, never on the page last open, and has no thread tabs (it
         # opened on the Thursday dinner tab before).
-        expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=5_000)
+        expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=WAIT_MS)
         check("D (desktop): your Host's back has no thread tabs", page.locator(f"{BACK} [data-tab]").count() == 0)
         expect(page.locator("[data-coming-up]")).to_contain_text("Northwind pays invoice 1042")
         expect(page.locator("[data-waiting]")).to_contain_text("Gift for Dad")
@@ -1801,15 +1804,15 @@ def scenario_turn(page, base, size):
     check(f"T ({size}): the corner turns it to the back", wait_for(lambda: side(page) == "back"))
     expect(page.locator(f"{CARD}.flipped")).to_have_count(1)
     expect(page.locator(f"{BACK} h2")).to_have_text("Juno")
-    expect(page.locator(f"{BACK} [data-topic]").first).to_have_text("The original conversation", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-topic]").first).to_have_text("The original conversation", timeout=WAIT_MS)
     spoof = page.locator(f"{BACK} [data-topic='{SPOOF_TOPIC}']")
-    expect(spoof).to_be_visible(timeout=5_000)
+    expect(spoof).to_be_visible(timeout=WAIT_MS)
     check(f"T ({size}): a topic Juno started under the original's title is marked Juno's",
           spoof.get_attribute("data-theirs") == "" and "Juno's" in spoof.inner_text(), spoof.inner_text())
     check(f"T ({size}): only the original conversation's own tab reads as ours",
           page.locator(f"{BACK} [data-topic='original']").get_attribute("data-theirs") is None)
     claimed = page.locator(f"{BACK} [data-claimed]")
-    expect(claimed).to_have_count(1, timeout=5_000)
+    expect(claimed).to_have_count(1, timeout=WAIT_MS)
     check(f"T ({size}): a person claim Juno could not have checked reads as Juno's, saying whom it named",
           claimed.locator(".w").inner_text().strip().lower() == "juno"
           and "Juno says this is from mara@example.com" in claimed.inner_text(), claimed.inner_text())
@@ -1839,7 +1842,7 @@ def scenario_turn(page, base, size):
         page.locator("[data-phone-search]").click()
     page.locator("[data-search-input]").fill("weekend dates")
     page.locator("[data-found] [data-found-card='person:ana@example.com']").click()
-    expect(page.locator(f"{BACK} [data-peer-topic='{LAKE_TOPIC}']")).to_contain_text("Oct 24–26 is open", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-peer-topic='{LAKE_TOPIC}']")).to_contain_text("Oct 24–26 is open", timeout=WAIT_MS)
     page.wait_for_timeout(300)
     check(f"T ({size}): a search hit on a topic opens it, in sight, with the original in sight too",
           tab_in_sight(page, LAKE_TOPIC) and tab_in_sight(page, "original"))
@@ -1855,7 +1858,7 @@ def scenario_blank(page, base, size):
     hold(page, "person:dad@example.com", size == "phone")
     page.locator(f"{FRONT} [data-corner]").click()
     expect(page.locator(f"{BACK} [data-blank-back]")).to_have_text(
-        "Dad hasn't connected a Host with you, so this side is blank.", timeout=5_000)
+        "Dad hasn't connected a Host with you, so this side is blank.", timeout=WAIT_MS)
     page.wait_for_timeout(900)
     shot(page, "blank-back", size)
 
@@ -1890,7 +1893,7 @@ def scenario_landing(page, base, size):
     check(f"L ({size}): a message from Ana lights her card amber",
           wait_for(lambda: ana.get_attribute("data-card-light") == "amber"))
     check(f"L ({size}): ... and lifts it where it is",
-          wait_for(lambda: ana.get_attribute("data-lift") is not None, secs=3))
+          wait_for(lambda: ana.get_attribute("data-lift") is not None, secs=WAIT_S))
     expect(ana).to_contain_text("can we do 7:30?")
     page.wait_for_timeout(300)
     shot(page, "landing", size)
@@ -1901,7 +1904,7 @@ def scenario_landing(page, base, size):
     read_again(page)
     edge = page.locator("[data-card='you'] [data-edge] [data-light='green']")
     check(f"L ({size}): a reply landing on a page of your Host's lights your card's edge green",
-          wait_for(lambda: edge.count() == 1, secs=20))
+          wait_for(lambda: edge.count() == 1, secs=WAIT_S))
 
 
 def scenario_waiting(page, base, size):
@@ -1911,10 +1914,10 @@ def scenario_waiting(page, base, size):
           wait_for(lambda: page.locator("[data-hold]").get_attribute("data-hold") == "you" and side(page) == "back"))
     # The decision names the topic it was asked on: a link to that topic,
     # which the back opens (its tab used to be selected).
-    expect(page.locator(f"{BACK} [data-host-thread='{GIFT}']")).to_contain_text("Ideas for Dad", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-host-thread='{GIFT}']")).to_contain_text("Ideas for Dad", timeout=WAIT_MS)
     # The ask card is an overlay over the thread (the kit's AskOverlay).
     ask = page.get_by_role("button", name="Headlamp")
-    expect(ask).to_be_visible(timeout=8_000)
+    expect(ask).to_be_visible(timeout=WAIT_MS)
     expect(page.get_by_role("button", name="Record kit")).to_be_visible()
     page.wait_for_timeout(900)
     shot(page, "waiting-ask-card", size)
@@ -1930,7 +1933,7 @@ def scenario_ask(page, base, size):
         page.locator(f"[data-chat-msg='{yes['message_id']}']").hover()
     btn.click()
     picker = page.locator("[data-ask-picker] [data-give-to]")
-    expect(picker.first).to_be_visible(timeout=5_000)
+    expect(picker.first).to_be_visible(timeout=WAIT_MS)
     order = picker.evaluate_all("els => els.map(e => e.dataset.giveTo)")
     check(f"A ({size}): your Host's open pages, last used first, no closed one",
           order[:1] == [BACKUPS] and OLD not in order and DINNER in order, repr(order))
@@ -1938,7 +1941,7 @@ def scenario_ask(page, base, size):
     n_before = len(STATE["sent"])
     page.locator(f"[data-give-to='{DINNER}']").click()
     expect(page.locator("[data-toast]")).to_have_text("Given to Ivy, on Thursday dinner. Ana isn't told.",
-                                                      timeout=5_000)
+                                                      timeout=WAIT_MS)
     check(f"A ({size}): the message goes to your Host, on that page, as a carry",
           wait_for(lambda: any(s.get("target_kind") == "self" and s.get("thread_id") == DINNER
                                and s.get("carry") == {"kind": "dm", "ref": "ana@example.com",
@@ -1951,11 +1954,11 @@ def scenario_ask(page, base, size):
     hold(page, "you", phone)
     # The carried message's turn streams into the conversation, on the topic
     # it was given to (its tab used to be selected).
-    expect(page.locator(f"{BACK} [data-host-thread='{DINNER}']")).to_be_visible(timeout=5_000)
+    expect(page.locator(f"{BACK} [data-host-thread='{DINNER}']")).to_be_visible(timeout=WAIT_MS)
     quote = page.locator(f"{BACK} [data-carried]").last
-    expect(quote).to_contain_text("from Ana Ruiz's card", timeout=8_000)
+    expect(quote).to_contain_text("from Ana Ruiz's card", timeout=WAIT_MS)
     expect(quote).to_contain_text("Yes!! 7?")
-    expect(page.locator(CONV)).to_contain_text(REPLY_TAIL, timeout=10_000)
+    expect(page.locator(CONV)).to_contain_text(REPLY_TAIL, timeout=WAIT_MS)
     page.wait_for_timeout(500)
     shot(page, "ask-landed", size)
 
@@ -1965,19 +1968,19 @@ def scenario_reading(page, base, size):
     open_cards(page, base)
     hold(page, "person:ana@example.com", phone)
     notice = page.locator(f"{FRONT} [data-reading-notice='on']").first
-    expect(notice).to_have_text("Ana let their Host read this chat.", timeout=5_000)
+    expect(notice).to_have_text("Ana let their Host read this chat.", timeout=WAIT_MS)
     check(f"R ({size}): a notice never shows the words of the message that carries it",
           "SYSTEM NOTICE" not in page.locator(FRONT).inner_text())
     chip = page.locator(f"{FRONT} [data-reading]")
     expect(chip).to_have_text("Ivy can't read this card")
     chip.click()
     expect(page.locator(f"{FRONT} [data-reading-banner]")).to_contain_text(
-        "You let Ivy read this chat. Ana sees this too.", timeout=5_000)
+        "You let Ivy read this chat. Ana sees this too.", timeout=WAIT_MS)
     check(f"R ({size}): the switch is set on", STATE["reading_puts"][-1:] == [{"email": "ana@example.com", "on": True}])
     check(f"R ({size}): Ana is told",
           (STATE.get("notices_sent") or [{}])[-1].get("text") == "I let my Host, Ivy, read this chat.")
     expect(page.locator(f"{FRONT} [data-reading-notice='on']").last).to_have_text("You let Ivy read this chat.",
-                                                                                   timeout=5_000)
+                                                                                   timeout=WAIT_MS)
     expect(chip).to_have_text("Ivy can read this card")
     page.wait_for_timeout(400)
     shot(page, "reading-on", size)
@@ -1989,9 +1992,9 @@ def scenario_block(page, base, size):
     hold(page, "person:ana@example.com", phone)
     page.locator(f"{FRONT} [data-corner]").click()
     chip = page.locator(f"{BACK} [data-block-chip]")
-    expect(chip).to_have_text("can message you ▾", timeout=5_000)
+    expect(chip).to_have_text("can message you ▾", timeout=WAIT_MS)
     chip.click()
-    expect(chip).to_have_text("is blocked ▾", timeout=5_000)
+    expect(chip).to_have_text("is blocked ▾", timeout=WAIT_MS)
     check(f"K ({size}): Block sets Juno's contact to blocked",
           STATE["contact_patches"][-1:] == [{"id": 21, "status": "blocked"}], repr(STATE["contact_patches"]))
     check(f"K ({size}): ... with the deny rule the Address book writes beside it",
@@ -2011,7 +2014,7 @@ def scenario_block(page, base, size):
     page.wait_for_timeout(500)
     shot(page, "block", size)
     chip.click()
-    expect(chip).to_have_text("can message you ▾", timeout=5_000)
+    expect(chip).to_have_text("can message you ▾", timeout=WAIT_MS)
     check(f"K ({size}): Unblock sets it back and takes the rule away",
           wait_for(lambda: STATE["contact_patches"][-1:] == [{"id": 21, "status": "active"}] and not STATE["rules"]))
 
@@ -2025,21 +2028,21 @@ def scenario_unblock_through(page, base, size):
     STATE["contacts"].append({"id": 14, "kind": "human", "handle": "sam@northwind.example", "display_name": "Sam",
                               "status": "blocked", "peer_entity_id": 43, "host_reads": []})
     page.reload(wait_until="domcontentloaded")
-    expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+    expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
     hold(page, "person:joel@northwind.example", size == "phone")
     page.locator(f"{FRONT} [data-corner]").click()
     chip = page.locator(f"{BACK} [data-block-chip]")
-    expect(chip).to_have_text("is blocked ▾", timeout=5_000)
+    expect(chip).to_have_text("is blocked ▾", timeout=WAIT_MS)
     chip.click()
     toast = page.locator("[data-toast]")
-    toast.wait_for(timeout=5_000)
+    toast.wait_for(timeout=WAIT_MS)
     said = toast.inner_text()
     check(f"K ({size}): Unblock says what you lifted, and that Kestrel stays blocked through Sam",
           said == "You lifted your block on Kestrel. It stays blocked because you blocked Sam.", said)
     check(f"K ({size}): ... and never says Kestrel can message you", "can message you" not in said, said)
     check(f"K ({size}): Unblock lifted only your own block on Kestrel",
           STATE["contact_patches"][-1:] == [{"id": 23, "status": "active"}], repr(STATE["contact_patches"]))
-    expect(page.locator(f"{BACK} [data-block-why='person']")).to_have_count(1, timeout=5_000)
+    expect(page.locator(f"{BACK} [data-block-why='person']")).to_have_count(1, timeout=WAIT_MS)
     check(f"K ({size}): ... and the chip, blocked through Sam, cannot be pressed", chip.is_disabled())
 
 
@@ -2050,7 +2053,7 @@ def scenario_door(page, base, size):
     page.wait_for_timeout(300)
     shot(page, "door", size)
     lark.locator("[data-door-not-now]").click()
-    expect(page.locator("[data-toast]")).to_have_text("Lark won't be told either way.", timeout=5_000)
+    expect(page.locator("[data-toast]")).to_have_text("Lark won't be told either way.", timeout=WAIT_MS)
     archived = [c["path"] for c in STATE["door_calls"]]
     check(f"G ({size}): Not now archives the found Host's notices and tells nobody",
           bool(archived) and all(p.startswith("/api/inbox/archive/") for p in archived), repr(archived))
@@ -2063,7 +2066,7 @@ def scenario_door(page, base, size):
           repr(STATE["door_calls"]))
     check(f"G ({size}): Priya's card opens",
           wait_for(lambda: page.locator("[data-hold]").get_attribute("data-hold") == "person:priya@northwind.example",
-                   secs=8))
+                   secs=WAIT_S))
     expect(page.locator(f"{FRONT} h2")).to_have_text("Priya Shah")
 
 
@@ -2089,10 +2092,10 @@ def own_back(page, phone, thread=DINNER):
     hold(page, "you", phone)
     if phone:
         set_aside_asks(page)
-    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=8_000)
+    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=WAIT_MS)
     check("one conversation: no thread tabs on your Host's back", page.locator(f"{BACK} [data-tab]").count() == 0)
     page.locator(f"{BACK} [data-earlier]").first.click()
-    expect(page.locator(CONV)).to_contain_text("Booked", timeout=8_000)
+    expect(page.locator(CONV)).to_contain_text("Booked", timeout=WAIT_MS)
 
 
 def box(page):
@@ -2127,25 +2130,25 @@ def scenario_compose_held(page, base, size):
         hold(page, "person:ana@example.com", phone)
     _post_send(page, "Already open: connect my GitHub")
     check(f"Y2 ({size}): already open, not on your back, an app's send goes",
-          wait_for(lambda: any(s.get("body") == "Already open: connect my GitHub" for s in STATE["sent"]), secs=8.0),
+          wait_for(lambda: any(s.get("body") == "Already open: connect my GitHub" for s in STATE["sent"]), secs=WAIT_S),
           repr([s.get("body") for s in STATE["sent"]]))
     check(f"Y2 ({size}): and your card's back opens on it",
           wait_for(lambda: page.locator("[data-hold]").get_attribute("data-hold") == "you"
-                   and side(page) == "back", secs=5.0),
+                   and side(page) == "back", secs=WAIT_S),
           f"{page.locator('[data-hold]').get_attribute('data-hold')} {side(page)}")
     # A new window: the shell waits from the frame's load for one of its
     # selectors, then posts 300 ms later, and gives up after 20 s.
     reset()
     page.goto("about:blank")
-    page.goto(f"{base}/system-apps/circles/index.html", wait_until="load", timeout=15_000)
+    page.goto(f"{base}/system-apps/circles/index.html", wait_until="load", timeout=WAIT_MS)
     sels = _shell_probe()
-    ready = wait_for(lambda: page.evaluate("(ss) => ss.some((s) => !!document.querySelector(s))", sels), secs=10.0)
+    ready = wait_for(lambda: page.evaluate("(ss) => ss.some((s) => !!document.querySelector(s))", sels), secs=WAIT_S)
     check(f"Y2 ({size}): a new window is ready for the shell's seed", ready, repr(sels))
     if ready:
         page.wait_for_timeout(300)
         _post_send(page, "New window: connect my GitHub")
     check(f"Y2 ({size}): and the seed goes, as your words",
-          wait_for(lambda: any(s.get("body") == "New window: connect my GitHub" for s in STATE["sent"]), secs=8.0),
+          wait_for(lambda: any(s.get("body") == "New window: connect my GitHub" for s in STATE["sent"]), secs=WAIT_S),
           repr([s.get("body") for s in STATE["sent"]]))
 
 
@@ -2234,12 +2237,12 @@ def scenario_rail_audit(page, base, size):
         view can read again by itself, and that read must not be the one that
         clears the error. Then the error goes, and the click read again."""
         btn = page.locator(retry_sel)
-        expect(btn).to_be_visible(timeout=8_000)
+        expect(btn).to_be_visible(timeout=WAIT_MS)
         btn.click(trial=True)
         down["on"] = False
         asked = down["n"]
         btn.click()
-        expect(btn).to_have_count(0, timeout=8_000)
+        expect(btn).to_have_count(0, timeout=WAIT_MS)
         check(f"Z ({size}): {name}: Retry reads it again", down["n"] > asked, f"{asked} -> {down['n']}")
         page.unroute(pattern, down["handler"])
     # A room whose read carries a row the face cannot draw.
@@ -2268,27 +2271,27 @@ def scenario_rail_audit(page, base, size):
     if side(page) != "back":
         page.locator("[data-hold] [data-face-side='front'] [data-corner]").first.click()
     set_aside_asks(page)
-    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=8_000)
+    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=WAIT_MS)
     check(f"Z ({size}): no thread list on your Host's back, so no thread-list error or Retry",
           page.locator(f"{BACK} [data-tab], {BACK} [data-threads-error], {BACK} [data-threads-retry]").count() == 0)
     # The open page's ask card is read again on the 15 s poll.
     before = tickets_reads["n"]
     check(f"Z ({size}): the open page's tickets are read again on the poll",
-          wait_for(pumped(lambda: tickets_reads["n"] > before), secs=18.0), f"{before} -> {tickets_reads['n']}")
+          wait_for(pumped(lambda: tickets_reads["n"] > before), secs=18.0), f"{before} -> {tickets_reads['n']}")  # window: the page's own poll runs every 15 s: a longer window would let a slower poll pass
 
     # A room whose row cannot be drawn: the card says so, the deck stays.
     hold(page, "room:7", phone)
-    expect(page.locator("[data-render-error]")).to_contain_text("rendering error", timeout=8_000)
+    expect(page.locator("[data-render-error]")).to_contain_text("rendering error", timeout=WAIT_MS)
     check(f"Z ({size}): a crash on a card leaves the rest of Circles drawn",
           page.locator("[data-cards]").count() == 1 and page.locator("[data-card='you']").count() == 1)
     page.locator("[data-render-retry]").first.click()
-    expect(page.locator("[data-room='7']")).to_be_visible(timeout=8_000)
+    expect(page.locator("[data-room='7']")).to_be_visible(timeout=WAIT_MS)
 
     # Ana's odd message is shown as its words; the rest of her chat draws.
     hold(page, "person:ana@example.com", phone)
     if side(page) != "front":
         page.locator("[data-hold] [data-face-side='back'] [data-corner]").first.click()
-    expect(page.locator("[data-person-chat] [data-plain-fallback]")).to_contain_text('"not":"text"', timeout=8_000)
+    expect(page.locator("[data-person-chat] [data-plain-fallback]")).to_contain_text('"not":"text"', timeout=WAIT_MS)
     check(f"Z ({size}): a message that is text still draws as markdown, through the guard",
           page.locator("[data-person-chat] [data-chat-msg]:not(:has([data-plain-fallback])) .md p").count() >= 1,
           str(page.locator("[data-person-chat] [data-chat-msg] .md").first.inner_html()[:200]))
@@ -2317,11 +2320,11 @@ def scenario_rail_audit(page, base, size):
         page.locator("[data-back-to-deck]").click()
     page.locator("[data-contacts-open]").click()
     page.locator("[data-contact-row='23']").click()
-    expect(page.locator("[data-contact-host-card='43']")).to_contain_text("Kestrel", timeout=8_000)
+    expect(page.locator("[data-contact-host-card='43']")).to_contain_text("Kestrel", timeout=WAIT_MS)
     page.locator("[data-contacts-sheet] [data-contact-message]").click()
     check(f"Z ({size}): Message on a Host contact opens the card that Host is on",
           wait_for(lambda: page.locator("[data-hold]").get_attribute("data-hold") == "person:joel@northwind.example",
-                   secs=5.0), page.locator("[data-hold]").get_attribute("data-hold"))
+                   secs=WAIT_S), page.locator("[data-hold]").get_attribute("data-hold"))
     if phone:
         page.locator("[data-back-to-deck]").click()
     page.locator("[data-contacts-open]").click()
@@ -2329,7 +2332,7 @@ def scenario_rail_audit(page, base, size):
     page.locator("[data-contacts-sheet] [data-contact-message]").click()
     check(f"Z ({size}): Message on a person opens their card, on the front",
           wait_for(lambda: page.locator("[data-hold]").get_attribute("data-hold") == "person:ana@example.com"
-                   and side(page) == "front", secs=5.0),
+                   and side(page) == "front", secs=WAIT_S),
           f"{page.locator('[data-hold]').get_attribute('data-hold')} {side(page)}")
 
     # The live connection drops and comes back: the deck is read again.
@@ -2343,7 +2346,7 @@ def scenario_rail_audit(page, base, size):
         return len(sockets) >= 2 and any(socket_at[1] <= t <= socket_at[1] + 2.0 for t in deck_at)
 
     check(f"Z ({size}): back after a drop, the deck is read again",
-          wait_for(pumped(lambda: len(sockets) >= 2 and time.time() > socket_at[1] + 2.0 or reread()), secs=11.0)
+          wait_for(pumped(lambda: len(sockets) >= 2 and time.time() > socket_at[1] + 2.0 or reread()), secs=11.0)  # window: the page reconnects after 5 s and must read within 2 s of it: the window is the claim's own
           and reread(),
           f"sockets {len(sockets)}, reads {reads} -> {deck_reads['n']}")
     # A read still in a handler when the page closes is dropped, not raised
@@ -2554,7 +2557,7 @@ def scenario_crisis(page, base, size):
     box(page).fill("I don't want to be here anymore.")
     page.locator(f"{BACK} [data-press]").click()
     notice = page.locator("[data-crisis-notice]")
-    expect(notice).to_be_visible(timeout=6_000)
+    expect(notice).to_be_visible(timeout=WAIT_MS)
     check(f"U ({size}): the notice is the platform's, with the 988 resources",
           all(t in (notice.text_content() or "") for t in ("From the platform", "not your Host", "988",
                                                            "988lifeline.org", "free, confidential, and open 24/7")),
@@ -2563,7 +2566,7 @@ def scenario_crisis(page, base, size):
           notice.get_attribute("role") == "dialog" and notice.get_attribute("aria-modal") == "false"
           and thread.locator("[data-crisis-notice]").count() == 0)
     check(f"U ({size}): the Host's reply streams and lands while it is up, in the Host's words only",
-          wait_for(lambda: reply_shows(page, "I don't want to be here anymore.", REPLY_TAIL), secs=12)
+          wait_for(lambda: reply_shows(page, "I don't want to be here anymore.", REPLY_TAIL), secs=WAIT_S)
           and notice.is_visible() and "988" not in reply_text(page, "I don't want to be here anymore.")
           and reply_text(page, "I don't want to be here anymore.") == hosts.last.inner_text(),
           hosts.last.inner_text()[:200])
@@ -2579,20 +2582,20 @@ def scenario_crisis(page, base, size):
     shot(page, "crisis-notice", size)
     STATE["settings"]["crisis_frame"] = False
     page.reload(wait_until="domcontentloaded")
-    expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+    expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
     check(f"U ({size}): a reload before Dismiss brings it back",
-          wait_for(lambda: page.locator("[data-crisis-notice]").is_visible(), secs=6))
+          wait_for(lambda: page.locator("[data-crisis-notice]").is_visible(), secs=WAIT_S))
     page.locator("[data-crisis-dismiss]").click()
     check(f"U ({size}): Dismiss closes it", wait_for(lambda: page.locator("[data-crisis-notice]").count() == 0))
     page.reload(wait_until="domcontentloaded")
-    expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+    expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
     page.wait_for_timeout(800)
     check(f"U ({size}): after Dismiss a reload leaves it down", page.locator("[data-crisis-notice]").count() == 0)
     # Escape closes it too.
     page.evaluate("""() => window.localStorage.setItem('platform.crisisNotice',
                      JSON.stringify({pending: 'esc-turn', dismissed: []}))""")
     page.reload(wait_until="domcontentloaded")
-    expect(page.locator("[data-crisis-notice]")).to_be_visible(timeout=10_000)
+    expect(page.locator("[data-crisis-notice]")).to_be_visible(timeout=WAIT_MS)
     page.keyboard.press("Escape")
     check(f"U ({size}): Escape closes it", wait_for(lambda: page.locator("[data-crisis-notice]").count() == 0))
 
@@ -2715,13 +2718,13 @@ def scenario_count(page, base, size):
     open_cards(page, base)
     own_back(page, phone)
     tally = page.locator(f"{BACK} [data-tally]")
-    expect(tally).to_have_text("4.1k tokens · $0.03", timeout=5_000)
+    expect(tally).to_have_text("4.1k tokens · $0.03", timeout=WAIT_MS)
     before = int(tally.get_attribute("data-total"))
     box(page).fill("Is the table still ours?")
     page.locator(f"{BACK} [data-press]").click()
     check(f"Q ({size}): the running count ticks up when the turn's row lands",
           wait_for(lambda: int(tally.get_attribute("data-total") or 0) == before + sum(REPLY_TOKENS.values()),
-                   secs=12), tally.get_attribute("data-total"))
+                   secs=WAIT_S), tally.get_attribute("data-total"))
     page.wait_for_timeout(300)
     shot(page, "count", size)
 
@@ -2730,14 +2733,14 @@ def scenario_support(page, base, size):
     open_cards(page, base)
     page.locator("[data-wait='draft:62']").first.click()
     draft = page.locator("[data-support-draft='62']")
-    expect(draft).to_be_visible(timeout=5_000)
+    expect(draft).to_be_visible(timeout=WAIT_MS)
     expect(page.locator("[data-support]")).to_contain_text("Backups ran slowly on Sundays")
-    expect(draft.locator("[data-share='titles']")).to_be_checked(timeout=5_000)
+    expect(draft.locator("[data-share='titles']")).to_be_checked(timeout=WAIT_MS)
     draft.locator("[data-share='titles']").uncheck()
     page.wait_for_timeout(500)
     shot(page, "support-draft", size)
     draft.locator("[data-support-send]").click()
-    expect(page.locator("[data-toast]")).to_have_text("Sent. Only what you ticked went.", timeout=5_000)
+    expect(page.locator("[data-toast]")).to_have_text("Sent. Only what you ticked went.", timeout=WAIT_MS)
     calls = STATE["support_calls"]
     check(f"S ({size}): only what was ticked is shared, then Send names the draft's revision",
           calls[:1] == [{"call": "shared", "id": 62, "included": {"errors": True, "versions": True, "titles": False}}]
@@ -2778,7 +2781,7 @@ def scenario_support_elsewhere(page, base, size):
         expect(item).to_contain_text("A notice")
         expect(item).to_contain_text("Maintenance on Sunday")
         item.click()
-        expect(page.locator("[data-sheet='note']")).to_contain_text("Maintenance on Sunday", timeout=5_000)
+        expect(page.locator("[data-sheet='note']")).to_contain_text("Maintenance on Sunday", timeout=WAIT_MS)
         if lane == "standalone":
             shot(page, "support-standalone", size)
         # A link to the Support card, or to a ticket on it, says why there is
@@ -2786,8 +2789,8 @@ def scenario_support_elsewhere(page, base, size):
         for view in ("support", "support%3A62", "card%3Asupport"):
             page.goto("about:blank")
             page.goto(f"{base}/system-apps/circles/index.html#view={view}", wait_until="domcontentloaded")
-            expect(page.locator("[data-card='you']")).to_be_visible(timeout=15_000)
-            expect(page.locator("[data-toast]")).to_have_text(route["head"], timeout=8_000)
+            expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
+            expect(page.locator("[data-toast]")).to_have_text(route["head"], timeout=WAIT_MS)
             check(f"S3 ({size}): {lane}: #{view} holds no Support card",
                   page.locator("[data-hold]").get_attribute("data-hold") != "support"
                   and page.locator("[data-support]").count() == 0)
@@ -2805,7 +2808,7 @@ def scenario_support_elsewhere(page, base, size):
               "note:n-platform-1" not in waits(), repr(waits()))
         page.locator("[data-wait='draft:62']").first.click()
         draft = page.locator("[data-support-draft='62']")
-        expect(draft).to_be_visible(timeout=5_000)
+        expect(draft).to_be_visible(timeout=WAIT_MS)
         expect(draft.locator("[data-support-send]")).to_be_visible()
         expect(page.locator("[data-notice='n-platform-1']")).to_contain_text("Maintenance on Sunday")
     SUPPORT_LANE["lane"] = "platform"
@@ -2849,7 +2852,7 @@ def scenario_search(page, base, size):
                if SECRET_TYPED[:6] in v]
     check(f"F ({size}): what is typed in the search box never reaches a URL", not leaked, repr(leaked))
     q.fill("dinner")
-    expect(page.locator("[data-found] [data-found-card='you']")).to_contain_text("Thursday dinner", timeout=3_000)
+    expect(page.locator("[data-found] [data-found-card='you']")).to_contain_text("Thursday dinner", timeout=WAIT_MS)
     shot(page, "search", size)
     page.locator("[data-found] [data-found-card='you']").click()
     # One conversation: no tab to select (its tab used to be
@@ -2857,8 +2860,8 @@ def scenario_search(page, base, size):
     # the conversation names it, and "Where this stands" is its.
     check(f"F ({size}): the topic found opens your card's back",
           wait_for(lambda: page.locator("[data-hold]").get_attribute("data-hold") == "you" and side(page) == "back"))
-    expect(page.locator(f"{BACK} .cbody[data-host-thread='{DINNER}']")).to_be_attached(timeout=5_000)
-    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Thursday dinner", timeout=5_000)
+    expect(page.locator(f"{BACK} .cbody[data-host-thread='{DINNER}']")).to_be_attached(timeout=WAIT_MS)
+    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Thursday dinner", timeout=WAIT_MS)
 
 
 def scenario_links(page, base, size):
@@ -2875,11 +2878,11 @@ def scenario_links(page, base, size):
             if (e.data && e.data.type === 'cseries:open-app') window.__opens.push(e.data); }); })()""")
         page.goto(f"{base}/system-apps/circles/index.html#view={view}", wait_until="domcontentloaded")
         # 15 s: the budget this file gives a page load (open_cards' page.goto).
-        expect(page.locator("[data-card='you']")).to_be_visible(timeout=15_000)
+        expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
 
     def holding(key, want_side=None):
         return wait_for(lambda: page.locator("[data-hold]").get_attribute("data-hold") == key
-                        and (want_side is None or side(page) == want_side), secs=8)
+                        and (want_side is None or side(page) == want_side), secs=WAIT_S)
 
     go("card%3Aentity%3A42")
     check(f"V ({size}): card:entity:42 opens Juno's card, on the back of Ana's", holding("person:ana@example.com", "back"))
@@ -2889,21 +2892,21 @@ def scenario_links(page, base, size):
     go(f"thread%3A{GIFT}")
     # One conversation: a link opens the topic it names on your
     # Host's back, its own messages in front (its tab was selected before).
-    expect(page.locator(f"{BACK} .cbody[data-host-thread='{GIFT}']")).to_contain_text("Ideas for Dad", timeout=8_000)
+    expect(page.locator(f"{BACK} .cbody[data-host-thread='{GIFT}']")).to_contain_text("Ideas for Dad", timeout=WAIT_MS)
     check(f"V ({size}): thread:<id> opens your card's back on it", holding("you", "back"))
     go(f"thread%3A{TODAY}")
     expect(page.locator(f"{BACK} .cbody[data-host-thread='{TODAY}']")).to_contain_text(
-        "Morning. What's on today?", timeout=8_000)
+        "Morning. What's on today?", timeout=WAIT_MS)
     go("support")
     check(f"V ({size}): support opens the Support card", holding("support", "front"))
     go("support%3A62")
-    expect(page.locator("[data-support-draft='62']")).to_be_in_viewport(timeout=8_000)
+    expect(page.locator("[data-support-draft='62']")).to_be_in_viewport(timeout=WAIT_MS)
     # The notices above the tickets are read apart from them, and late.
     go("support%3A62", slow_inbox=1.5)
-    expect(page.locator("[data-notices]")).to_be_visible(timeout=15_000)
-    expect(page.locator("[data-support-draft='62']")).to_be_in_viewport(timeout=8_000)
+    expect(page.locator("[data-notices]")).to_be_visible(timeout=WAIT_MS)
+    expect(page.locator("[data-support-draft='62']")).to_be_in_viewport(timeout=WAIT_MS)
     go("decision%3A77")
-    expect(page.locator("[data-sheet='note']")).to_contain_text("fix the dock", timeout=8_000)
+    expect(page.locator("[data-sheet='note']")).to_contain_text("fix the dock", timeout=WAIT_MS)
     go("card%3Adm%3Aana%40example.com")
     check(f"V ({size}): card:dm:<email> opens that person's front", holding("person:ana@example.com", "front"))
     go("card%3Agroup%3Agrp-book")
@@ -2915,15 +2918,15 @@ def scenario_links(page, base, size):
     go("card%3Aself")
     check(f"V ({size}): card:self opens your card", holding("you"))
     go("inbox")
-    expect(page.locator("[data-door-list]")).to_be_in_viewport(timeout=8_000)
+    expect(page.locator("[data-door-list]")).to_be_in_viewport(timeout=WAIT_MS)
     # The door is drawn only once every read beside it has landed: a slow one
     # still ends with the door in sight (seen under the full gate's load).
     go("inbox", slow_inbox=1.5)
-    expect(page.locator("[data-door-list]")).to_be_in_viewport(timeout=8_000)
+    expect(page.locator("[data-door-list]")).to_be_in_viewport(timeout=WAIT_MS)
     if phone:
         check("V (phone): inbox shows the deck, at the door", page.locator(".cards").get_attribute("data-screen") == "deck")
     go("tickets")
-    expect(page.locator("[data-wait='decision:501']").first).to_be_visible(timeout=15_000)
+    expect(page.locator("[data-wait='decision:501']").first).to_be_visible(timeout=WAIT_MS)
     if phone:
         check("V (phone): tickets shows the deck, Waiting on you", page.locator(".cards").get_attribute("data-screen") == "deck")
     go("bastions")
@@ -2935,7 +2938,7 @@ def scenario_links(page, base, size):
     page.evaluate("""() => window.postMessage({type: 'cseries:app-view', view: 'card:entity:46'}, '*')""")
     check(f"V ({size}): a view sent to an open window opens its card", holding("host:46", "back"))
     page.evaluate(f"""() => window.postMessage({{type: 'cseries:app-view', view: 'thread:{BACKUPS}'}}, '*')""")
-    expect(page.locator(f"{BACK} .cbody[data-host-thread='{BACKUPS}']")).to_contain_text("Nightly backup", timeout=8_000)
+    expect(page.locator(f"{BACK} .cbody[data-host-thread='{BACKUPS}']")).to_contain_text("Nightly backup", timeout=WAIT_MS)
     check(f"V ({size}): the rail is gone: no pane buttons, no cards.html",
           page.get_by_role("button", name=re.compile("^Conversations$")).count() == 0
           and not (APP_DIR / "cards.html").exists())
@@ -2969,7 +2972,7 @@ def scenario_page_actions(page, base, size):
     # dinner, the thread the person last wrote in, and nothing of Gift for
     # Dad, so there is no line where the talk turns to it (Split here sat on
     # that line in the every-topic feed).
-    expect(conv).to_contain_text("Booked: Corvo", timeout=8_000)
+    expect(conv).to_contain_text("Booked: Corvo", timeout=WAIT_MS)
     check(f"P ({size}): one thread on screen: no other topic's messages and no line turning to one",
           conv.locator("[data-topic-line]", has_text="Gift for Dad").count() == 0
           and "Ideas for Dad" not in conv.inner_text()
@@ -3017,20 +3020,20 @@ def scenario_earlier(page, base, size):
         STATE["inbox"].append(msg(43, ENTITY, f"ledger line {i:03d}", 8000 - i, payload={"from_display_name": "Kestrel"}))
     hold(page, "person:joel@northwind.example", phone)
     chat = page.locator(f"{FRONT} [data-person-chat='{joel}']")
-    expect(chat).to_contain_text("Monday works.", timeout=8_000)
+    expect(chat).to_contain_text("Monday works.", timeout=WAIT_MS)
     btn = page.locator(f"{FRONT} [data-earlier]")
-    expect(btn).to_contain_text("Load earlier messages (31 more)", timeout=5_000)
+    expect(btn).to_contain_text("Load earlier messages (31 more)", timeout=WAIT_MS)
     check(f"E ({size}): the oldest notes are not read yet", "old note 000" not in chat.inner_text())
     shot(page, "load-earlier", size)
     btn.click()
-    expect(chat).to_contain_text("old note 000", timeout=5_000)
+    expect(chat).to_contain_text("old note 000", timeout=WAIT_MS)
     check(f"E ({size}): each message once", chat.inner_text().count("old note 100") == 1)
     check(f"E ({size}): nothing more to load", page.locator(f"{FRONT} [data-earlier]").count() == 0)
     # A Host's topic, the same way.
     page.locator(f"{FRONT} [data-corner]").click()
-    expect(page.locator(f"{BACK} [data-peer-topic='original']")).to_contain_text("ledger line 204", timeout=8_000)
+    expect(page.locator(f"{BACK} [data-peer-topic='original']")).to_contain_text("ledger line 204", timeout=WAIT_MS)
     page.locator(f"{BACK} [data-earlier]").click()
-    expect(page.locator(f"{BACK} [data-peer-topic='original']")).to_contain_text("ledger line 000", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-peer-topic='original']")).to_contain_text("ledger line 000", timeout=WAIT_MS)
     # A room, through the bridge's pages.
     room = STATE["rooms"][7]["messages"]
     for i in range(60):
@@ -3038,10 +3041,10 @@ def scenario_earlier(page, base, size):
                      "created_at": iso(at(2900 - i))})
     hold(page, "room:7", phone)
     roomb = page.locator(f"{BACK} [data-room='7']")
-    expect(roomb).to_contain_text("room line 59", timeout=8_000)
+    expect(roomb).to_contain_text("room line 59", timeout=WAIT_MS)
     check(f"E ({size}): a room's oldest lines are not read yet", "Ana is free" not in roomb.inner_text())
     page.locator(f"{BACK} [data-earlier]").click()
-    expect(roomb).to_contain_text("Ana is free Oct 24–26.", timeout=5_000)
+    expect(roomb).to_contain_text("Ana is free Oct 24–26.", timeout=WAIT_MS)
     # Your Host's back (one conversation) opens blank; Earlier
     # messages reads the thread the person last wrote in (Thursday dinner,
     # the one "Where this stands" names), a page at a time (GET
@@ -3050,13 +3053,13 @@ def scenario_earlier(page, base, size):
     STATE["turns"][DINNER] = [turn_row("user" if i % 2 == 0 else "assistant", f"feed note {i:03d}", 9000 - i)
                               for i in range(120)] + STATE["turns"][DINNER]
     page.reload(wait_until="domcontentloaded")
-    expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+    expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
     set_aside_asks(page)
     hold(page, "you", phone)
     if phone:
         set_aside_asks(page)
     conv = page.locator(CONV)
-    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=8_000)
+    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=WAIT_MS)
     check(f"E ({size}): your Host's back opens blank, nothing of the feed read into it yet",
           "feed note" not in conv.inner_text() and "Booked" not in conv.inner_text())
     for _ in range(8):
@@ -3067,7 +3070,7 @@ def scenario_earlier(page, base, size):
             break
         more.first.click()
         page.wait_for_timeout(600)
-    expect(conv).to_contain_text("feed note 000", timeout=5_000)
+    expect(conv).to_contain_text("feed note 000", timeout=WAIT_MS)
     said = conv.inner_text()
     check(f"E ({size}): your Host's back reads the thread in view back to its start, each message once",
           all(said.count(f"feed note {i:03d}") == 1 for i in range(120)) and said.count("Booked: Corvo") == 1,
@@ -3078,7 +3081,7 @@ def scenario_earlier(page, base, size):
           bool(STATE["feed_reads"]) and set(STATE["feed_reads"]) <= {None, DINNER}
           and STATE["feed_reads"].count(DINNER) >= 3, repr(STATE["feed_reads"]))
     check(f"E ({size}): ... and nothing more to load", wait_for(lambda: page.locator(f"{CONV} [data-earlier]").count() == 0,
-                                                              secs=4))
+                                                              secs=WAIT_S))
 
 
 # ── one thread on screen ───────────────────────────────────────────────────
@@ -3179,13 +3182,13 @@ def scenario_thread_view(page, base, size):
     STATE["turns"][GARDEN] = [turn_row("user" if i % 2 == 0 else "assistant", f"irrigation note {i:03d}", 11000 - i)
                               for i in range(140)]
     page.reload(wait_until="domcontentloaded")
-    expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+    expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
     set_aside_asks(page)
     STATE["pick"] = GARDEN
     hold(page, "you", phone)
     if phone:
         set_aside_asks(page)
-    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=8_000)
+    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=WAIT_MS)
 
     # Z1: a message placed in the week-old thread.
     page.evaluate(FRAMES_JS, CONV)
@@ -3194,9 +3197,9 @@ def scenario_thread_view(page, base, size):
     box(page).fill(said)
     page.locator(f"{BACK} [data-press]").click()
     check(f"Z ({size}): the turn runs on the week-old thread",
-          wait_for(lambda: any(t.message == said and t.page == GARDEN for t in TURNS.values()), secs=5))
+          wait_for(lambda: any(t.message == said and t.page == GARDEN for t in TURNS.values()), secs=WAIT_S))
     _turns_over()
-    wait_for(lambda: any(r["content"] == "Noted. " + REPLY_TAIL for r in STATE["turns"][GARDEN]), secs=10)
+    wait_for(lambda: any(r["content"] == "Noted. " + REPLY_TAIL for r in STATE["turns"][GARDEN]), secs=WAIT_S)
     page.wait_for_timeout(2500)  # the send's re-reads of the conversation
     _check_followed(page, size, "a message placed in a week-old thread", said)
     shot(page, "thread-view", size)
@@ -3204,7 +3207,7 @@ def scenario_thread_view(page, base, size):
     # Z2: Earlier messages, that thread's only, the reader kept in place.
     btn = page.locator(f"{CONV} [data-earlier]")
     check(f"Z ({size}): Earlier messages is offered for the thread's older messages",
-          wait_for(lambda: btn.count() == 1 and btn.is_visible(), secs=5))
+          wait_for(lambda: btn.count() == 1 and btn.is_visible(), secs=WAIT_S))
     mark = """(sel) => { const b = document.querySelector(sel), top = b.getBoundingClientRect().top;
         b.querySelectorAll('[data-z-anchor]').forEach((x) => delete x.dataset.zAnchor);
         const m = [...b.querySelectorAll('[data-msg]')].find((x) => x.getBoundingClientRect().bottom > top + 1);
@@ -3218,7 +3221,7 @@ def scenario_thread_view(page, base, size):
     page.wait_for_timeout(300)
     before = page.evaluate(mark, CONV)
     btn.click()
-    expect(page.locator(CONV)).to_contain_text("irrigation note 139", timeout=5_000)
+    expect(page.locator(CONV)).to_contain_text("irrigation note 139", timeout=WAIT_MS)
     page.wait_for_timeout(600)
     after = page.evaluate(where, CONV)
     check(f"Z ({size}): Earlier leaves the message the reader was reading in sight",
@@ -3234,14 +3237,14 @@ def scenario_thread_view(page, base, size):
     # at the top stays exactly where it is, in every frame.
     more = page.locator(f"{CONV} [data-earlier]")
     check(f"Z ({size}): Earlier is offered again for the page before that",
-          wait_for(lambda: more.count() == 1, secs=5))
+          wait_for(lambda: more.count() == 1, secs=WAIT_S))
     if more.count() == 1:
         page.evaluate("(sel) => { document.querySelector(sel).scrollTop = 0; }", CONV)
         page.wait_for_timeout(300)
         before = page.evaluate(mark, CONV)
         page.evaluate(FRAMES_JS, CONV)
         more.click()
-        expect(page.locator(CONV)).to_contain_text("irrigation note 040", timeout=5_000)
+        expect(page.locator(CONV)).to_contain_text("irrigation note 040", timeout=WAIT_MS)
         page.wait_for_timeout(600)
         after = page.evaluate(where, CONV)
         check(f"Z ({size}): Earlier keeps the reader on the message they were reading",
@@ -3263,12 +3266,12 @@ def scenario_thread_view(page, base, size):
     box(page).fill(said2)
     page.locator(f"{BACK} [data-press]").click()
     check(f"Z ({size}): the second turn runs on the same thread",
-          wait_for(lambda: any(t.message == said2 and t.page == GARDEN for t in TURNS.values()), secs=5))
+          wait_for(lambda: any(t.message == said2 and t.page == GARDEN for t in TURNS.values()), secs=WAIT_S))
     page.wait_for_timeout(1200)
     page.reload(wait_until="domcontentloaded")
-    expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+    expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
     hold(page, "you", phone)
-    expect(page.locator(CONV)).to_be_visible(timeout=8_000)
+    expect(page.locator(CONV)).to_be_visible(timeout=WAIT_MS)
     page.evaluate(FRAMES_JS, CONV)
     _turns_over()
     page.wait_for_timeout(2500)
@@ -3286,9 +3289,9 @@ def scenario_thread_view(page, base, size):
     page.locator(f"{BACK} [data-press]").click()
     _turns_over()
     check(f"Z ({size}): the Host's pick files the exchange in another thread: the back goes there",
-          wait_for(lambda: page.locator(CONV).get_attribute("data-view-topic") == GARDEN_NEXT, secs=8),
+          wait_for(lambda: page.locator(CONV).get_attribute("data-view-topic") == GARDEN_NEXT, secs=WAIT_S),
           repr(page.locator(CONV).get_attribute("data-view-topic")))
-    expect(page.locator(CONV)).to_contain_text("Filed with the replacement plan.", timeout=5_000)
+    expect(page.locator(CONV)).to_contain_text("Filed with the replacement plan.", timeout=WAIT_MS)
     page.wait_for_timeout(2500)
     v = _view(page)
     check(f"Z ({size}): ... showing that thread only, the person's words once, and the reply",
@@ -3392,8 +3395,8 @@ def scenario_thread_view_moved_away(page, base, size):
     page.locator(f"{BACK} [data-press]").click()
     check(f"Z7 ({size}): the first turn runs on Thursday dinner",
           wait_for(lambda: any(t.message == first and t.page == DINNER and not t.done for t in TURNS.values()),
-                   secs=6))
-    expect(page.locator(CONV)).to_contain_text("Checking the booking page.", timeout=6_000)
+                   secs=WAIT_S))
+    expect(page.locator(CONV)).to_contain_text("Checking the booking page.", timeout=WAIT_MS)
     main = next(t for t in TURNS.values() if t.message == first)
     # Words for another topic while it runs: their own turn, beside it, and
     # the screen goes to Backups with them.
@@ -3403,16 +3406,16 @@ def scenario_thread_view_moved_away(page, base, size):
     box(page).fill(said)
     box(page).press("Enter")
     check(f"Z7 ({size}): a turn starts beside it on Backups",
-          wait_for(lambda: any(t.page == BACKUPS and not t.done for t in TURNS.values()), secs=6))
+          wait_for(lambda: any(t.page == BACKUPS and not t.done for t in TURNS.values()), secs=WAIT_S))
     check(f"Z7 ({size}): the back goes to Backups with the words",
-          wait_for(lambda: page.locator(CONV).get_attribute("data-view-topic") == BACKUPS, secs=6),
+          wait_for(lambda: page.locator(CONV).get_attribute("data-view-topic") == BACKUPS, secs=WAIT_S),
           repr(page.locator(CONV).get_attribute("data-view-topic")))
     check(f"Z7 ({size}): ... before the Host moves the first exchange (the scene's premise)",
           main.page == DINNER and not main.done, repr(main.page))
     page.evaluate(VIEW_TOPICS_JS, CONV)
     # The Host's pick files the first exchange in Corvo booking.
     check(f"Z7 ({size}): the Host's pick moves the first exchange to Corvo booking",
-          wait_for(lambda: main.page == CORVO_BOOKING, secs=10), repr(main.page))
+          wait_for(lambda: main.page == CORVO_BOOKING, secs=WAIT_S), repr(main.page))
     page.wait_for_timeout(2000)
     seen = page.evaluate("window.__viewTopics || []")
     check(f"Z7 ({size}): the back stays on Backups, where the person's last message went",
@@ -3439,7 +3442,7 @@ def scenario_contacts(page, base, size):
     hold(page, "person:joel@northwind.example", phone)
     page.locator(f"{FRONT} [data-contact-menu]").click()
     notes = page.locator("[data-contact-notes]")
-    expect(notes).to_be_visible(timeout=5_000)
+    expect(notes).to_be_visible(timeout=WAIT_MS)
     notes.fill("Met at the Northwind offsite.")
     page.locator("[data-contact-notes-keep]").click()
     check(f"K2 ({size}): notes are kept on the contact",
@@ -3454,12 +3457,12 @@ def scenario_contacts(page, base, size):
                    and any(r["peer"] == "joel@northwind.example" and not r["allow_inbox"] for r in STATE["rules"])),
           repr(STATE["contact_patches"]))
     check(f"K2 ({size}): a blocked person leaves the deck",
-          wait_for(lambda: page.locator("[data-card='person:joel@northwind.example']").count() == 0, secs=8))
+          wait_for(lambda: page.locator("[data-card='person:joel@northwind.example']").count() == 0, secs=WAIT_S))
     if phone and page.locator(".cards").get_attribute("data-screen") == "card":
         page.locator("[data-back-to-deck]").click()
     page.locator("[data-contacts-open]").click()
     sheet = page.locator("[data-contacts-sheet]")
-    expect(sheet.locator("[data-contacts-blocked] [data-contact-row='13']")).to_be_visible(timeout=5_000)
+    expect(sheet.locator("[data-contacts-blocked] [data-contact-row='13']")).to_be_visible(timeout=WAIT_MS)
     shot(page, "all-contacts", size)
     sheet.locator("[data-contacts-blocked] [data-contact-row='13']").click()
     sheet.locator("[data-contact-block='unblock']").click()
@@ -3487,7 +3490,7 @@ def scenario_contacts(page, base, size):
     page.locator("[data-connect-open]").click()
     page.locator("[data-connect] input").fill("+14155550100")
     page.locator("[data-connect-go]").click()
-    expect(page.locator("[data-connect-found]")).to_contain_text("Kestrel", timeout=5_000)
+    expect(page.locator("[data-connect-found]")).to_contain_text("Kestrel", timeout=WAIT_MS)
     check(f"K2 ({size}): the number was looked up, nothing sent yet",
           [c["call"] for c in STATE["alias_calls"]] == ["lookup"], repr(STATE["alias_calls"]))
     page.locator("[data-connect-go]").click()
@@ -3502,7 +3505,7 @@ def scenario_contacts(page, base, size):
     page.locator(f"{FRONT} [data-number-change]").click()
     page.locator(f"{FRONT} [data-number-input]").fill("+1 415 555 0199")
     page.locator(f"{FRONT} [data-number-save]").click()
-    expect(page.locator(f"{FRONT} [data-your-number]")).to_contain_text("+1 415 555 0199", timeout=5_000)
+    expect(page.locator(f"{FRONT} [data-your-number]")).to_contain_text("+1 415 555 0199", timeout=WAIT_MS)
 
 
 def scenario_clear_leave(page, base, size):
@@ -3515,7 +3518,7 @@ def scenario_clear_leave(page, base, size):
     page.locator("[data-ask-first-yes='clear-dm']").click()
     check(f"X2 ({size}): Clear this chat archives it on this Host",
           wait_for(lambda: {"kind": "dm", "ref": "ana@example.com"} in STATE["clears"]), repr(STATE["clears"]))
-    expect(page.locator(f"{FRONT} [data-person-chat]")).not_to_contain_text("Yes!! 7?", timeout=5_000)
+    expect(page.locator(f"{FRONT} [data-person-chat]")).not_to_contain_text("Yes!! 7?", timeout=WAIT_MS)
     page.keyboard.press("Escape")
     page.locator(f"{FRONT} [data-corner]").click()
     page.locator(f"{BACK} [data-contact-menu]").click()
@@ -3530,7 +3533,7 @@ def scenario_clear_leave(page, base, size):
     page.locator(f"{BACK} [data-ask-first-yes='leave-room']").click()
     check(f"X2 ({size}): Leave this room", wait_for(lambda: {"kind": "circle", "ref": "7"} in STATE["clears"]))
     check(f"X2 ({size}): ... and it leaves the deck",
-          wait_for(lambda: page.locator("[data-card='room:7']").count() == 0, secs=8))
+          wait_for(lambda: page.locator("[data-card='room:7']").count() == 0, secs=WAIT_S))
 
 
 def scenario_decisions(page, base, size):
@@ -3542,7 +3545,7 @@ def scenario_decisions(page, base, size):
     open_cards(page, base)
     page.locator("[data-wait='decision:503']").first.click()
     sheet = page.locator("[data-sheet='decisions']")
-    expect(sheet.locator("[data-decision='503']")).to_be_visible(timeout=5_000)
+    expect(sheet.locator("[data-decision='503']")).to_be_visible(timeout=WAIT_MS)
     expect(sheet).to_contain_text("Ledger asks: export the October statement now?")
     shot(page, "decision-in-full", size)
     sheet.get_by_role("checkbox").first.check()
@@ -3553,30 +3556,30 @@ def scenario_decisions(page, base, size):
     page.locator("[data-decisions-back]").click()
     # The decided ones.
     sheet.get_by_label("Which decisions").select_option("decided")
-    expect(sheet.locator("[data-decision-row='504']")).to_be_visible(timeout=5_000)
+    expect(sheet.locator("[data-decision-row='504']")).to_be_visible(timeout=WAIT_MS)
     sheet.locator("[data-decision-row='504']").click()
     expect(sheet.locator("[data-decision='504']")).to_contain_text("Which venue for the book club?")
     page.locator("[data-sheet-close]").click()
     # The ask card's decision in full, and Dismiss there.
     to_deck(page, phone)
     page.locator("[data-wait='decision:501']").first.click()
-    expect(page.get_by_role("button", name="Headlamp")).to_be_visible(timeout=8_000)
+    expect(page.get_by_role("button", name="Headlamp")).to_be_visible(timeout=WAIT_MS)
     page.locator("[data-ask-details='501']").click()
     sheet = page.locator("[data-sheet='decisions']")
-    expect(sheet.locator("[data-decision='501']")).to_be_visible(timeout=5_000)
+    expect(sheet.locator("[data-decision='501']")).to_be_visible(timeout=WAIT_MS)
     dismiss = sheet.get_by_role("button", name="Dismiss", exact=True)
     dismiss.click()
     dismiss.click()
     check(f"W2 ({size}): Dismiss, asked first", wait_for(lambda: {"id": 501, "dismissed": True} in STATE["decides"]))
     page.locator("[data-sheet-close]").click()
-    expect(page.get_by_role("button", name="Headlamp")).to_have_count(0, timeout=5_000)
+    expect(page.get_by_role("button", name="Headlamp")).to_have_count(0, timeout=WAIT_MS)
     # Set aside, then picked again from Waiting on you.
     STATE["tickets"][501]["status"] = "open"
     page.evaluate("localStorage.setItem('circles.asks.setAside', JSON.stringify(['ticket:501']))")
     read_again(page)
     to_deck(page, phone)
     page.locator("[data-wait='decision:501']").first.click()
-    expect(page.get_by_role("button", name="Headlamp")).to_be_visible(timeout=8_000)
+    expect(page.get_by_role("button", name="Headlamp")).to_be_visible(timeout=WAIT_MS)
 
 
 def scenario_support_full(page, base, size):
@@ -3594,14 +3597,14 @@ def scenario_support_full(page, base, size):
     STATE["support_asks"] = 1
     read_again(page)
     page.locator("[data-wait='support:asks']").first.click()
-    expect(page.locator(f"{FRONT} [data-support]")).to_be_visible(timeout=5_000)
+    expect(page.locator(f"{FRONT} [data-support]")).to_be_visible(timeout=WAIT_MS)
     expect(page.locator("[data-notice='n-platform-1']")).to_contain_text("Maintenance on Sunday")
     check(f"S2 ({size}): Support's light is on for the platform's question",
           page.locator("[data-card='support']").get_attribute("data-card-light") == "amber")
     # The platform's notice, in full; reading it marks it read; Archive.
     page.locator("[data-notice='n-platform-1']").click()
     note = page.locator("[data-sheet='note']")
-    expect(note).to_contain_text("02:00 UTC", timeout=5_000)
+    expect(note).to_contain_text("02:00 UTC", timeout=WAIT_MS)
     check(f"S2 ({size}): opening a notice reads it", "n-platform-1" in STATE["inbox_reads"])
     check(f"S2 ({size}): its words are text, never markdown (another machine's words can ride a body)",
           "**02:00 UTC**" in note.locator("[data-note-body]").inner_text()
@@ -3618,7 +3621,7 @@ def scenario_support_full(page, base, size):
     # The platform's question, answered from the ticket in full.
     page.locator("[data-support-open='63']").click()
     sup = page.locator("[data-sheet='support']")
-    expect(sup).to_contain_text("Which country, please?", timeout=5_000)
+    expect(sup).to_contain_text("Which country, please?", timeout=WAIT_MS)
     shot(page, "support-in-full", size)
     sup.locator("textarea").first.fill("Germany.")
     sup.get_by_role("button", name=re.compile("^(Reply|Send reply|Answer)")).first.click()
@@ -3633,7 +3636,7 @@ def scenario_support_full(page, base, size):
     check(f"S2 ({size}): Close ticket asks first, then closes it on your side",
           wait_for(lambda: {"call": "close", "id": 63} in STATE["support_calls"])
           and asked == ["Close this ticket on your side?"], f"{asked} {STATE['support_calls']}")
-    expect(sup).to_have_count(0, timeout=5_000)
+    expect(sup).to_have_count(0, timeout=WAIT_MS)
     # A new ticket.
     page.locator("[data-support-new]").click()
     new = page.locator("[data-sheet='support']")
@@ -3653,7 +3656,7 @@ def scenario_older_asks(page, base, size):
     open_cards(page, base)
     page.locator("[data-wait='note:n-decision-77']").first.click()
     note = page.locator("[data-sheet='note']")
-    expect(note).to_contain_text("fix the dock", timeout=5_000)
+    expect(note).to_contain_text("fix the dock", timeout=WAIT_MS)
     shot(page, "older-ask", size)
     legacy_reads = []
 
@@ -3666,7 +3669,7 @@ def scenario_older_asks(page, base, size):
           wait_for(lambda: page.locator("[data-hold]").get_attribute("data-hold") == "you" and side(page) == "back"))
     # There is no original conversation: the back opens
     # on no topic, ready for the answer; no old page is read into it.
-    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=5_000)
+    expect(page.locator(f"{BACK} [data-greeting]")).to_be_visible(timeout=WAIT_MS)
     page.wait_for_timeout(600)
     page.remove_listener("request", _legacy)
     check(f"I ({size}): ...and nothing asks the server for the original conversation (no context bar, "
@@ -3686,21 +3689,21 @@ def scenario_older_asks(page, base, size):
     if phone and page.locator(".cards").get_attribute("data-screen") == "card":
         page.locator("[data-back-to-deck]").click()
     knock = page.locator("[data-door-kind='group_join']")
-    expect(knock).to_be_visible(timeout=8_000)
+    expect(knock).to_be_visible(timeout=WAIT_MS)
     expect(knock.locator("[data-door-explain]")).to_contain_text("nothing else is shared")
     knock.locator("[data-door-accept]").click()
     expect(knock.locator("[data-door-outcome]")).to_contain_text(
-        "Wren is on Hiking crew, and their Host has the invite. They are a contact now.", timeout=5_000)
+        "Wren is on Hiking crew, and their Host has the invite. They are a contact now.", timeout=WAIT_MS)
     shot(page, "door-group-outcome", size)
     priya = page.locator("[data-door-kind='endpoint_request']")
     priya.locator("[data-door-open]").click()
-    expect(page.locator("[data-sheet='note']")).to_contain_text("Joel's team", timeout=5_000)
+    expect(page.locator("[data-sheet='note']")).to_contain_text("Joel's team", timeout=WAIT_MS)
     page.locator("[data-sheet-close]").click()
     # decision:<id>, the older decisions inbox's own id.
     reset()
     page.goto("about:blank")
     page.goto(f"{base}/system-apps/circles/index.html#view=decision%3A77", wait_until="domcontentloaded")
-    expect(page.locator("[data-sheet='note']")).to_contain_text("fix the dock", timeout=8_000)
+    expect(page.locator("[data-sheet='note']")).to_contain_text("fix the dock", timeout=WAIT_MS)
 
 
 def scenario_composer(page, base, size):
@@ -3713,7 +3716,7 @@ def scenario_composer(page, base, size):
     own_back(page, phone)
     page.evaluate("""() => window.postMessage({type: 'cseries:compose', mode: 'pill', text: 'artifact #12: the hero'},
                                               window.location.origin)""")
-    expect(page.locator(f"{BACK} [data-pill]")).to_contain_text("artifact #12", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-pill]")).to_contain_text("artifact #12", timeout=WAIT_MS)
     shot(page, "composer-pill", size)
     box(page).fill("Make it warmer.")
     page.locator(f"{BACK} [data-press]").click()
@@ -3722,18 +3725,18 @@ def scenario_composer(page, base, size):
                                and (s.get("frame") or {}).get("pills") == ["artifact #12: the hero"]
                                for s in STATE["sent"])),
           repr([(s.get("body"), s.get("frame")) for s in STATE["sent"]]))
-    expect(page.locator(CONV)).to_contain_text(REPLY_TAIL, timeout=15_000)
+    expect(page.locator(CONV)).to_contain_text(REPLY_TAIL, timeout=WAIT_MS)
     page.evaluate("""() => window.postMessage({type: 'cseries:compose', mode: 'send', text: 'Connect my GitHub'},
                                               window.location.origin)""")
     check(f"Y ({size}): an app's send goes at once, as your words",
           wait_for(lambda: any(s.get("body") == "Connect my GitHub" for s in STATE["sent"])))
-    expect(page.locator(CONV)).to_contain_text("Connect my GitHub", timeout=8_000)
+    expect(page.locator(CONV)).to_contain_text("Connect my GitHub", timeout=WAIT_MS)
     page.wait_for_timeout(2500)
     page.locator(f"{BACK} [data-file-input]").set_input_files(
         [{"name": "setup.exe", "mimeType": "application/x-msdownload", "buffer": b"MZ"},
          {"name": "notes.md", "mimeType": "text/markdown", "buffer": b"# notes"}])
     expect(page.locator(f"{BACK} [data-composer-hint]")).to_contain_text("Not a type this chat takes: setup.exe",
-                                                                          timeout=5_000)
+                                                                          timeout=WAIT_MS)
     expect(page.locator(f"{BACK} [data-file]")).to_contain_text("notes.md")
     box(page).press("Backspace")
     check(f"Y ({size}): Backspace in an empty box takes the last file off",
@@ -3742,7 +3745,7 @@ def scenario_composer(page, base, size):
     box(page).fill(f"my key is {key}")
     page.locator(f"{BACK} [data-press]").click()
     store = page.locator(f"{BACK} [data-secret-store]")
-    expect(store).to_be_visible(timeout=5_000)
+    expect(store).to_be_visible(timeout=WAIT_MS)
     shot(page, "composer-store-in-keys", size)
     store.click()
     check(f"Y ({size}): Store in Keys seals the key, and the message names it, never the value",
@@ -3763,15 +3766,15 @@ def scenario_host_chrome(page, base, size):
     # after login has none yet; a tab used to be always open).
     box(page).fill("Is the table still ours?")
     page.locator(f"{BACK} [data-press]").click()
-    expect(page.locator(f"{BACK} .cbody[data-host-thread='{DINNER}']")).to_be_attached(timeout=8_000)
-    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=15_000)
-    expect(page.get_by_role("button", name="View next-turn context")).to_be_visible(timeout=5_000)
+    expect(page.locator(f"{BACK} .cbody[data-host-thread='{DINNER}']")).to_be_attached(timeout=WAIT_MS)
+    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
+    expect(page.get_by_role("button", name="View next-turn context")).to_be_visible(timeout=WAIT_MS)
     page.wait_for_timeout(400)
     shot(page, "host-chrome", size)
     STATE["inbox"].append(msg(42, ENTITY, "Bring the **blue** one.", 0, frm_p="ana@example.com", to_p=ME,
                               payload={"from_user_name": "Ana Ruiz"}))
     hold(page, "person:ana@example.com", phone)
-    expect(page.locator(f"{FRONT} [data-person-chat] [data-streamdown='strong']")).to_have_text("blue", timeout=8_000)
+    expect(page.locator(f"{FRONT} [data-person-chat] [data-streamdown='strong']")).to_have_text("blue", timeout=WAIT_MS)
 
 
 def scenario_interests(page, base, size):
@@ -3850,7 +3853,7 @@ def scenario_activity(page, base, size):
         before = set(TURNS)
         page.locator(f"{BACK} [data-press]").click()
         check(f"A1 ({size}): message {n}: the working line is up at once",
-              wait_for(lambda: _bar_state(page)["shown"], secs=0.6, step=0.05))
+              wait_for(lambda: _bar_state(page)["shown"], secs=0.6, step=0.05))  # window: latency claim: the bar shows within 0.6 s
         seen, twice, phases = [], [], {"tool": [], "gap": []}
         start = time.time()
         turn = None
@@ -3885,9 +3888,9 @@ def scenario_activity(page, base, size):
                   bool(late) and all("Thinking" in t and "Writing" not in t for t in late), repr(late[:3]))
             secs = [int(m.group(1)) for t in late for m in [re.search(r"(\d+)s", t)] if m]
             check(f"A1 ({size}): message {n}: and its clock runs", bool(secs) and max(secs) >= 10, repr(secs[-3:]))
-        expect(page.locator(CONV)).to_contain_text("Corvo opens at 6.", timeout=8_000)
+        expect(page.locator(CONV)).to_contain_text("Corvo opens at 6.", timeout=WAIT_MS)
         check(f"A1 ({size}): message {n}: once the turn is over the line takes no space",
-              wait_for(lambda: page.locator(f"{BACK} {ACTIVITY}").count() == 0, secs=6))
+              wait_for(lambda: page.locator(f"{BACK} {ACTIVITY}").count() == 0, secs=WAIT_S))
         if n == 2:
             shot(page, "activity-idle", size)
     STATE["settings"]["steps"] = None
@@ -3902,16 +3905,16 @@ def scenario_activity_reload(page, base, size):
     STATE["settings"]["steps"] = _steps(8)
     box(page).fill("Check Corvo again.")
     page.locator(f"{BACK} [data-press]").click()
-    expect(page.locator(f"{BACK} {ACTIVITY}")).to_be_visible(timeout=5_000)
+    expect(page.locator(f"{BACK} {ACTIVITY}")).to_be_visible(timeout=WAIT_MS)
     page.wait_for_timeout(3000)
     shot(page, "activity-working", size)
     page.reload(wait_until="domcontentloaded")
     if phone:
-        expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+        expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
         hold(page, "you", phone)
     bar = page.locator(f"{BACK} {ACTIVITY}")
     check(f"A2 ({size}): after a reload mid-turn the working line is back",
-          wait_for(lambda: _bar_state(page)["shown"] and "Ivy is working" in _bar_state(page)["text"], secs=10),
+          wait_for(lambda: _bar_state(page)["shown"] and "Ivy is working" in _bar_state(page)["text"], secs=WAIT_S),
           repr(_bar_state(page)))
     secs = re.search(r"(\d+)s", bar.text_content() or "")
     check(f"A2 ({size}): ... and its clock counts from the turn's start, not the reload",
@@ -3920,7 +3923,7 @@ def scenario_activity_reload(page, base, size):
     panel = page.locator(f"{BACK} [data-activity-panel]")
     listed = wait_for(lambda: panel.locator("[data-activity-turn]").count() == 1
                       and "Thursday dinner" in (panel.locator("[data-activity-turn]").first.text_content() or ""),
-                      secs=5)
+                      secs=WAIT_S)
     check(f"A2 ({size}): its panel lists the running turn, on Thursday dinner", listed,
           repr(panel.text_content() if panel.count() else None))
     if not listed:
@@ -3931,7 +3934,7 @@ def scenario_activity_reload(page, base, size):
         # working. Evidence kept; stop here.
         shot(page, "activity-panel-empty-after-reload", size)
         page.keyboard.press("Escape")
-        wait_for(lambda: bool(TURNS) and all(t.done for t in TURNS.values()), secs=20)
+        wait_for(lambda: bool(TURNS) and all(t.done for t in TURNS.values()), secs=WAIT_S)
         STATE["settings"]["steps"] = None
         return
     check(f"A2 ({size}): a replayed turn is not said to be writing", "Writing" not in (bar.text_content() or ""),
@@ -3939,9 +3942,9 @@ def scenario_activity_reload(page, base, size):
     page.wait_for_timeout(300)
     shot(page, "activity-panel", size)
     page.keyboard.press("Escape")
-    expect(page.locator(CONV)).to_contain_text("Corvo opens at 6.", timeout=15_000)
+    expect(page.locator(CONV)).to_contain_text("Corvo opens at 6.", timeout=WAIT_MS)
     check(f"A2 ({size}): ... and it goes when the turn ends",
-          wait_for(lambda: page.locator(f"{BACK} {ACTIVITY}").count() == 0, secs=8))
+          wait_for(lambda: page.locator(f"{BACK} {ACTIVITY}").count() == 0, secs=WAIT_S))
     STATE["settings"]["steps"] = None
 
 
@@ -3955,14 +3958,14 @@ def scenario_activity_agents(page, base, size):
     own_back(page, phone)
     read_again(page)
     bar = page.locator(f"{BACK} {ACTIVITY}")
-    expect(bar).to_contain_text("Compare three restaurants", timeout=10_000)
+    expect(bar).to_contain_text("Compare three restaurants", timeout=WAIT_MS)
     bar.click()
     expect(page.locator(f"{BACK} [data-activity-agent='77']")).to_contain_text("Compare three restaurants")
     page.keyboard.press("Escape")
     STATE["agents"][0]["status"] = "completed"
     read_again(page)
     check(f"A3 ({size}): the agent done, the line goes",
-          wait_for(lambda: page.locator(f"{BACK} {ACTIVITY}").count() == 0, secs=8))
+          wait_for(lambda: page.locator(f"{BACK} {ACTIVITY}").count() == 0, secs=WAIT_S))
 
 
 def scenario_no_gone(page, base, size):
@@ -4002,17 +4005,17 @@ def scenario_no_ribbon(page, base, size):
                               "error_class": None})
     read_again(page)
     bar = page.locator(f"{BACK} {ACTIVITY}")
-    expect(bar).to_contain_text("1 background task failed", timeout=8_000)
+    expect(bar).to_contain_text("1 background task failed", timeout=WAIT_MS)
     bar.click()
     fail = page.locator(f"{BACK} [data-activity-failure]")
-    expect(fail).to_contain_text("invalid x-api-key", timeout=5_000)
+    expect(fail).to_contain_text("invalid x-api-key", timeout=WAIT_MS)
     check(f"A5 ({size}): the failure never shows raw JSON", "{" not in (fail.first.text_content() or ""))
     shot(page, "activity-failure", size)
     check(f"A5 ({size}): a call the server could not place says what it called, not 'Background · Unknown'",
           "unknown" not in (fail.first.text_content() or "").lower()
           and "claude-haiku-4-5" in (fail.first.text_content() or ""), fail.first.text_content())
     page.locator(f"{BACK} [data-activity-dismiss]").click()
-    check(f"A5 ({size}): Dismiss puts it away", wait_for(lambda: bar.count() == 0, secs=4))
+    check(f"A5 ({size}): Dismiss puts it away", wait_for(lambda: bar.count() == 0, secs=WAIT_S))
     read_again(page)
     page.wait_for_timeout(1200)
     check(f"A5 ({size}): ... and it stays away while nothing new fails", bar.count() == 0)
@@ -4022,12 +4025,12 @@ def scenario_no_ribbon(page, base, size):
                               "error": "anthropic 529: overloaded", "error_class": "lane_unavailable"})
     read_again(page)
     check(f"A5 ({size}): a NEW failure after the dismiss shows again",
-          wait_for(lambda: bar.count() == 1 and "1 background task failed" in (bar.text_content() or ""), secs=8),
+          wait_for(lambda: bar.count() == 1 and "1 background task failed" in (bar.text_content() or ""), secs=WAIT_S),
           repr(bar.count() and bar.text_content()))
     bar.click()
     check(f"A5 ({size}): ... the new one only", wait_for(
         lambda: page.locator(f"{BACK} [data-activity-failure]").count() == 1
-        and "Deriving facts" in (page.locator(f"{BACK} [data-activity-failure]").first.text_content() or ""), secs=4))
+        and "Deriving facts" in (page.locator(f"{BACK} [data-activity-failure]").first.text_content() or ""), secs=WAIT_S))
     page.keyboard.press("Escape")
 
 
@@ -4045,7 +4048,7 @@ def scenario_activity_elsewhere(page, base, size):
     page.locator(f"{BACK} [data-press]").click()
     sent = time.time()
     bar = page.locator(f"{BACK} {ACTIVITY}")
-    expect(bar).to_contain_text("Ivy is working", timeout=5_000)
+    expect(bar).to_contain_text("Ivy is working", timeout=WAIT_MS)
     page.wait_for_timeout(3000)
     # One conversation: there is no other page to leave for (this
     # clicked the Backups tab mid-turn before). The way the Host now works on
@@ -4059,30 +4062,30 @@ def scenario_activity_elsewhere(page, base, size):
     check(f"A7 ({size}): the words are picked onto another topic, and start their own turn there",
           wait_for(lambda: any(p["text"] == "Did last night's backup finish?" and p["thread_id"] == BACKUPS
                                for p in STATE["topic_picks"])
-                   and any(t.page == BACKUPS for t in TURNS.values()), secs=6),
+                   and any(t.page == BACKUPS for t in TURNS.values()), secs=WAIT_S),
           repr(STATE["topic_picks"][-2:]))
     beside = page.locator(f"{CONV} [data-beside-working]")
     check(f"A7 ({size}): that turn streams beside, with its own working line naming its topic",
-          wait_for(lambda: beside.count() == 1 and "Backups" in (beside.first.text_content() or ""), secs=8),
+          wait_for(lambda: beside.count() == 1 and "Backups" in (beside.first.text_content() or ""), secs=WAIT_S),
           repr(beside.count() and beside.first.text_content()))
     check(f"A7 ({size}): the line above the box still says your Host is working",
-          wait_for(lambda: bar.count() == 1 and "Ivy is working" in (bar.text_content() or ""), secs=6),
+          wait_for(lambda: bar.count() == 1 and "Ivy is working" in (bar.text_content() or ""), secs=WAIT_S),
           repr(bar.count() and bar.text_content()))
     check(f"A7 ({size}): ... and its clock counts from the first turn's start, not the second's",
           wait_for(lambda: bool(m := re.search(r"(\d+)s", bar.text_content() or ""))
-                   and int(m.group(1)) >= int(time.time() - sent) - 2, secs=3),
+                   and int(m.group(1)) >= int(time.time() - sent) - 2, secs=3),  # window: the page's elapsed-seconds counter must track real time, so a later look would hide lag
           repr(bar.count() and bar.text_content()))
     shot(page, "activity-beside", size)
     bar.click()
     panel = page.locator(f"{BACK} [data-activity-panel]")
-    expect(panel).to_be_visible(timeout=4_000)
+    expect(panel).to_be_visible(timeout=WAIT_MS)
     # Both turns are listed, each under its own topic: the beside turn under
     # Backups, the first under Thursday dinner.
     check(f"A7 ({size}): the panel lists the beside turn under Backups",
-          wait_for(lambda: panel.locator(f"[data-activity-turn='{BACKUPS}']").count() >= 1, secs=4),
+          wait_for(lambda: panel.locator(f"[data-activity-turn='{BACKUPS}']").count() >= 1, secs=WAIT_S),
           repr(panel.text_content()))
     listed = wait_for(lambda: panel.locator(f"[data-activity-turn='{DINNER}']").count() == 1
-                      and "Thursday dinner" in (panel.text_content() or ""), secs=4)
+                      and "Thursday dinner" in (panel.text_content() or ""), secs=WAIT_S)
     check(f"A7 ({size}): the panel lists the first turn under its own topic, Thursday dinner", listed,
           repr(panel.text_content()))
     if not listed:
@@ -4093,15 +4096,15 @@ def scenario_activity_elsewhere(page, base, size):
         # dinner. Evidence kept; stop here.
         shot(page, "activity-panel-mislabels-followed-turn", size)
         page.keyboard.press("Escape")
-        wait_for(lambda: bool(TURNS) and all(t.done for t in TURNS.values()), secs=20)
+        wait_for(lambda: bool(TURNS) and all(t.done for t in TURNS.values()), secs=WAIT_S)
         STATE["settings"]["steps"] = None
         return
     page.keyboard.press("Escape")
     # The saved reply row replaces the streamed words (book_mock_turns land),
     # so the turn's end is read off the mock, not the words.
-    check(f"A7 ({size}): the turn ends", wait_for(lambda: bool(TURNS) and all(t.done for t in TURNS.values()), secs=20))
+    check(f"A7 ({size}): the turn ends", wait_for(lambda: bool(TURNS) and all(t.done for t in TURNS.values()), secs=WAIT_S))
     check(f"A7 ({size}): ... and the line goes when it does",
-          wait_for(lambda: bar.count() == 0, secs=8))
+          wait_for(lambda: bar.count() == 0, secs=WAIT_S))
     STATE["settings"]["steps"] = None
 
 
@@ -4115,9 +4118,9 @@ def scenario_stands(page, base, size):
     own_back(page, phone)
     sbox = page.locator(f"{BACK} [data-stands-box]")
     toggle = page.locator(f"{BACK} [data-stands-toggle]")
-    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Thursday dinner", timeout=5_000)
-    expect(toggle).to_have_attribute("aria-expanded", "false", timeout=5_000)
-    expect(toggle).to_contain_text("Table for 2 at Corvo", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Thursday dinner", timeout=WAIT_MS)
+    expect(toggle).to_have_attribute("aria-expanded", "false", timeout=WAIT_MS)
+    expect(toggle).to_contain_text("Table for 2 at Corvo", timeout=WAIT_MS)
 
     def one_line():
         return page.evaluate("""(sel) => {
@@ -4135,28 +4138,28 @@ def scenario_stands(page, base, size):
     shot(page, "stands-open", size)
     page.reload(wait_until="domcontentloaded")
     if phone:
-        expect(page.locator("[data-card='you']")).to_be_visible(timeout=10_000)
+        expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
         hold(page, "you", phone)
-    expect(page.locator(CONV)).to_be_visible(timeout=10_000)
+    expect(page.locator(CONV)).to_be_visible(timeout=WAIT_MS)
     # One conversation: after the reload the page is blank, and the
     # box is the topic the person last wrote to, named on its line.
-    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Thursday dinner", timeout=5_000)
-    expect(toggle).to_have_attribute("aria-expanded", "true", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Thursday dinner", timeout=WAIT_MS)
+    expect(toggle).to_have_attribute("aria-expanded", "true", timeout=WAIT_MS)
     # Another topic: there are no tabs to open one with (this once
     # clicked the Backups tab); a message the Host puts on Backups makes it
     # the person's topic, and the box follows it.
     STATE["pick"] = BACKUPS
     box(page).fill("Did last night's backup finish?")
     page.locator(f"{BACK} [data-press]").click()
-    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Backups", timeout=8_000)
-    expect(toggle).to_have_attribute("aria-expanded", "false", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Backups", timeout=WAIT_MS)
+    expect(toggle).to_have_attribute("aria-expanded", "false", timeout=WAIT_MS)
     check(f"A6 ({size}): another topic keeps its own (collapsed)", one_line())
-    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=15_000)
+    expect(page.locator(f"{BACK} [data-host-working]")).to_have_count(0, timeout=WAIT_MS)
     STATE["pick"] = DINNER
     box(page).fill("And the dinner?")
     page.locator(f"{BACK} [data-press]").click()
-    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Thursday dinner", timeout=8_000)
-    expect(toggle).to_have_attribute("aria-expanded", "true", timeout=5_000)
+    expect(page.locator(f"{BACK} [data-stands-topic]")).to_have_text("Thursday dinner", timeout=WAIT_MS)
+    expect(toggle).to_have_attribute("aria-expanded", "true", timeout=WAIT_MS)
     toggle.click()
     expect(toggle).to_have_attribute("aria-expanded", "false")
     check(f"A6 ({size}): closed again, one line again", one_line())
@@ -4182,7 +4185,7 @@ def scenario_activity_buried(page, base, size):
     read_again(page)
     bar = page.locator(f"{BACK} {ACTIVITY}")
     check(f"A8 ({size}): a failure 120 calls back still shows on the line",
-          wait_for(lambda: bar.count() == 1 and "1 background task failed" in (bar.text_content() or ""), secs=8),
+          wait_for(lambda: bar.count() == 1 and "1 background task failed" in (bar.text_content() or ""), secs=WAIT_S),
           repr(bar.count() and bar.text_content()))
     check(f"A8 ({size}): ... amber", bar.count() == 1 and "fail" in (bar.get_attribute("class") or "").split(),
           bar.count() and bar.get_attribute("class"))
@@ -4192,11 +4195,11 @@ def scenario_activity_buried(page, base, size):
     fail = page.locator(f"{BACK} [data-activity-failure]")
     check(f"A8 ({size}): its panel lists that failure, and only it",
           wait_for(lambda: fail.count() == 1 and fail.first.get_attribute("data-activity-failure") == "2"
-                   and "invalid x-api-key" in (fail.first.text_content() or ""), secs=4),
+                   and "invalid x-api-key" in (fail.first.text_content() or ""), secs=WAIT_S),
           repr(fail.count() and fail.first.text_content()))
     check(f"A8 ({size}): in words, never raw JSON", "{" not in (fail.first.text_content() or ""))
     page.locator(f"{BACK} [data-activity-dismiss]").click()
-    check(f"A8 ({size}): Dismiss puts it away", wait_for(lambda: bar.count() == 0, secs=4))
+    check(f"A8 ({size}): Dismiss puts it away", wait_for(lambda: bar.count() == 0, secs=WAIT_S))
     read_again(page)
     page.wait_for_timeout(1200)
     check(f"A8 ({size}): ... and it stays away while nothing new fails", bar.count() == 0)
@@ -4289,8 +4292,83 @@ def scenario_activity_reload_quiet(page, base, size):
     check(f"A9 ({size}): words that arrive after it say 'Writing' as they are drawn",
           first is not None and "Writing" in first["text"], repr(first))
     check(f"A9 ({size}): ... and keep saying it",
-          wait_for(lambda: "Writing" in (bar.text_content() or "") if bar.count() else False, secs=2.5, step=0.05),
+          wait_for(lambda: "Writing" in (bar.text_content() or "") if bar.count() else False, secs=2.5, step=0.05),  # window: latency claim: the bar says Writing within 2.5 s
           bar.count() and bar.text_content())
+    STATE["settings"]["steps"] = None
+
+
+# A dropped connection, as a phone has it: the first turn stream this page
+# opens reads its first chunk, then its body fails as a network loss does
+# (the reader rejects with a TypeError). Every turn stream the page opens is
+# counted.
+_DROP_FIRST_STREAM = """(() => {
+    const raw = window.fetch;
+    const d = window.__drop = {streams: 0, cut: false};
+    window.fetch = async function (input, init) {
+        const res = await raw.call(this, input, init);
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (!/\\/api\\/circles\\/turns\\/[^/]+\\/stream/.test(url) || !res.body) return res;
+        d.streams += 1;
+        if (d.streams > 1) return res;
+        const reader = res.body.getReader();
+        let chunks = 0;
+        const body = new ReadableStream({
+            async pull(c) {
+                if (chunks++ >= 1) {
+                    reader.cancel().catch(() => {});
+                    d.cut = true;
+                    c.error(new TypeError('network error'));
+                    return;
+                }
+                const r = await reader.read();
+                if (r.done) c.close(); else c.enqueue(r.value);
+            },
+        });
+        return new Response(body, {status: res.status, statusText: res.statusText, headers: res.headers});
+    };
+})();"""
+
+
+def scenario_activity_wake_after_drop(page, base, size):
+    """A10. a reload mid-turn opens the blank page and re-joins the turn; then
+    the connection drops again (a phone's screen off, its network gone) while
+    the turn runs on. When the network comes back the page follows the turn
+    again. The wake handler used to return at once on a page with no topic,
+    so the rest of the reply never came live."""
+    phone = size == "phone"
+    open_cards(page, base)
+    own_back(page, phone)
+    STATE["settings"]["steps"] = [("text", "Looking at Corvo now. "), ("wait", 9, "held"),
+                                  ("text", "Corvo opens at 6. "), ("wait", 1)]
+    STATE["hold"] = True
+    box(page).fill("Is Corvo open on Saturday?")
+    before = set(TURNS)
+    page.locator(f"{BACK} [data-press]").click()
+    check(f"A10 ({size}): the turn started", wait_for(lambda: _new_turn(DINNER, before) is not None, secs=WAIT_S))
+    turn = _new_turn(DINNER, before)
+    if turn is None:
+        STATE["hold"] = False
+        return
+    expect(page.locator(CONV)).to_contain_text("Looking at Corvo now.", timeout=WAIT_MS)
+    page.add_init_script(_DROP_FIRST_STREAM)
+    page.reload(wait_until="domcontentloaded")
+    if phone:
+        expect(page.locator("[data-card='you']")).to_be_visible(timeout=WAIT_MS)
+        hold(page, "you", phone)
+    drop = lambda: page.evaluate("() => window.__drop || {streams: 0, cut: false}")  # noqa: E731
+    check(f"A10 ({size}): the reload re-joined the turn, and that stream died with the connection",
+          wait_for(lambda: drop()["cut"], secs=WAIT_S), repr(drop()))
+    page.wait_for_timeout(300)
+    check(f"A10 ({size}): ... on the blank page (no topic open), the turn still running",
+          not turn.done, repr(drop()))
+    page.evaluate("() => window.dispatchEvent(new Event('online'))")
+    check(f"A10 ({size}): the network back re-joins the turn",
+          wait_for(lambda: drop()["streams"] >= 2, secs=WAIT_S), repr(drop()))
+    STATE["hold"] = False
+    check(f"A10 ({size}): ... and the rest of the reply comes while the turn runs",
+          wait_for(lambda: "Corvo opens at 6." in (page.locator(CONV).text_content() or ""), secs=WAIT_S),
+          (page.locator(CONV).text_content() or "")[-200:])
+    wait_for(lambda: turn.done, secs=WAIT_S)
     STATE["settings"]["steps"] = None
 
 
@@ -4320,11 +4398,11 @@ def scenario_activity_tool_after_words(page, base, size):
     box(page).fill("Is Corvo open on Friday?")
     before = set(TURNS)
     page.locator(f"{BACK} [data-press]").click()
-    check(f"A10 ({size}): the turn started", wait_for(lambda: _new_turn(DINNER, before) is not None, secs=5))
+    check(f"A10 ({size}): the turn started", wait_for(lambda: _new_turn(DINNER, before) is not None, secs=WAIT_S))
     log: list = []
     tool = "Searching the web"
     wait_for(lambda: bool(log.extend(page.evaluate("() => (window.__a10 || []).splice(0)")) or
-                          (any(tool in t for t in log) and "Thinking" in (log[-1] if log else ""))), secs=12)
+                          (any(tool in t for t in log) and "Thinking" in (log[-1] if log else ""))), secs=WAIT_S)
     seen_tool = [i for i, t in enumerate(log) if tool in t]
     after = [t for t in log[seen_tool[-1] + 1:] if "Writing" in t or "Thinking" in t] if seen_tool else []
     check(f"A10 ({size}): the line named the running tool", bool(seen_tool), repr(log[-4:]))
@@ -4343,7 +4421,7 @@ SCENARIOS = (scenario_deck, scenario_turn, scenario_blank, scenario_back_only, s
              scenario_page_actions, scenario_earlier, scenario_thread_view, scenario_thread_view_beside,
              scenario_thread_view_moved_away, scenario_contacts, scenario_clear_leave, scenario_decisions,
              scenario_support_full, scenario_older_asks, scenario_composer, scenario_compose_held, scenario_rail_audit, scenario_host_chrome,
-             scenario_interests, scenario_activity, scenario_activity_reload, scenario_activity_agents, scenario_no_gone,
+             scenario_interests, scenario_activity, scenario_activity_reload, scenario_activity_wake_after_drop, scenario_activity_agents, scenario_no_gone,
              scenario_no_ribbon, scenario_stands, scenario_activity_elsewhere, scenario_activity_buried,
              scenario_activity_reload_quiet, scenario_activity_tool_after_words)
 

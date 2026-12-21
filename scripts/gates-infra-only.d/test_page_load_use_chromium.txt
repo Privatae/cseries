@@ -1,0 +1,1 @@
+test_page_load_use_chromium.py      # playwright chromium + a loopback page server: a top-level page load the person makes (link click, address typed) counts as use; a timer-started navigation, an iframe and a fetch do not

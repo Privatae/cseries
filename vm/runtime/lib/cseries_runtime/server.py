@@ -1196,7 +1196,13 @@ class Runtime:
             built = None
         if built:
             return built
-        if self.builder is None or src is None:
+        if src is None:
+            # Said plainly, since nothing on the Host's side can fix it: the
+            # image table (/etc/cseries-runtime/images.json, written by
+            # cseries-guest configure from the release) names no sources.
+            raise V.Refusal(504, f"terminal: no build of {hid} on this machine, and this machine's "
+                                 "release named no sources to build it from")
+        if self.builder is None:
             raise V.Refusal(504, f"terminal: no build of {hid} on this machine")
         return await self.builder.wait(hid, src, deadline)
 

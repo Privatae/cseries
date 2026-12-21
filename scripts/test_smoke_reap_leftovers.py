@@ -153,12 +153,12 @@ check("6: it takes this run's maker labels from scripts/gate_maker.sh before it 
 makes = [ln.strip() for ln in smoke_sh.splitlines()
          if re.match(r'\s*docker (run --name "\$\w+"|volume create)', ln)]
 check("6: every container and volume it makes carries them",
-      len(makes) == 7 and all('"${SMOKE_LABELS[@]}"' in m for m in makes)
+      len(makes) == 11 and all('"${SMOKE_LABELS[@]}"' in m for m in makes)
       and re.search(r'--name "\$CNAME"\s*\n\s*"\$\{SMOKE_LABELS\[@\]\}"', smoke_sh), makes)
-names = re.findall(r'^\s*(?:CNAME|PGNAME|PGSOCK_VOL|PGDATA_VOL|SCNAME|SPGNAME|SPGSOCK_VOL|SPGDATA_VOL)="([^"]*)"',
+names = re.findall(r'^\s*(?:CNAME|PGNAME|PGSOCK_VOL|PGDATA_VOL|SCNAME|SPGNAME|SPGSOCK_VOL|SPGDATA_VOL|PHCNAME|PHPGNAME|PHPGSOCK_VOL|PHPGDATA_VOL)="([^"]*)"',
                    smoke_sh, re.M)
 check("6: its names hold the start time, so the reaper before this one (pid-only names) matches none",
-      len(names) == 8 and all(n.endswith("-$SMOKE_RUN") for n in names), names)
+      len(names) == 12 and all(n.endswith("-$SMOKE_RUN") for n in names), names)
 
 print()
 if FAILS:

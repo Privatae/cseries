@@ -1,0 +1,6 @@
+# The database image the real-Postgres gates share is built once per content
+# hash, also when two CI jobs build it at once: a build refused because the
+# other job tagged the same name first is a pass, a build that fails with no tag
+# afterwards is a failure (scripts/gate_image.py). The stand-in daemon always
+# runs; a real Docker, when one answers, runs six helpers at once.
+test_gate_image.py

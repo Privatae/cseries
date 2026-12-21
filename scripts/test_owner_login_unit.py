@@ -35,6 +35,19 @@ races, and inputs that used to raise instead of refusing.
      there.
  14. The setup page names npx cseries open (which prints the setup code on a
      machine installed with npx) before docker compose logs host.
+ 15. Only the person's own use restarts a session's idle hour: a request
+     that only carries the cookie (a poll, a renewal that asks) writes no
+     last_seen_at; the desktop's real-use report does, and an app origin's
+     session writes its desktop session's too. The report counts only from a
+     same-origin page that is not an app origin, and the renewal route passes
+     it on.
+ 17. A page the person opened themselves (Sec-Fetch-Mode navigate, Dest
+     document, User ?1, Site same-origin or none) restarts the idle hour on
+     the session gate, on loopback too; a fetch, a frame, a prefetch, a
+     scripted navigation, a link from another origin or a request with no
+     fetch metadata does not.
+ 16. The 30 s cache never serves a session past its idle hour or its end: a
+     hit whose clock ran out is read again, and ends.
 
 No database or container: the pool is a stand-in.
 
@@ -151,6 +164,195 @@ async def sign_out_race():
     check(on_h == "owner@example.com" and elsewhere is None,
           "a session is live on its own host and refused on any other, cached or not",
           f"(on h {on_h!r}, elsewhere {elsewhere!r})")
+
+
+class UsePool(Pool):
+    """A Pool that keeps each write's arguments."""
+
+    def __init__(self, session):
+        super().__init__(session=session)
+        self.writes = []
+
+    async def execute(self, sql, *args):
+        self.writes.append((sql, args))
+        return await super().execute(sql, *args)
+
+
+def _session_row(seen_ago=0.0, ends_in=None, parent=None, parent_seen_ago=None):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    ends = now + (timedelta(seconds=ends_in) if ends_in is not None else L.SESSION_MAX)
+    return {"last_seen_at": now - timedelta(seconds=seen_ago), "expires_at": ends, "origin": "h",
+            "parent": parent,
+            "parent_seen": (now - timedelta(seconds=parent_seen_ago)) if parent else None,
+            "parent_expires": ends if parent else None}
+
+
+def _use_writes(pool):
+    return [a for sql, a in pool.writes if sql.startswith("UPDATE owner_sessions SET last_seen_at")]
+
+
+async def idle_clock():
+    L._owner_email = "owner@example.com"
+    L._signed_out.clear()
+
+    pool = UsePool(_session_row())
+    reset(pool)
+    got = [await L.session_email("tok", "h") for _ in range(3)]
+    L._cache.clear()
+    got.append(await L.session_email("tok", "h"))
+    check(got == ["owner@example.com"] * 4 and _use_writes(pool) == [],
+          "a request that only carries the session (a poll, a renewal that asks) leaves its idle clock alone",
+          f"(got {got!r}, writes {pool.writes!r})")
+
+    pool = UsePool(_session_row(seen_ago=600))
+    reset(pool)
+    got = await L.session_email("tok", "h", use=True)
+    writes = _use_writes(pool)
+    check(got == "owner@example.com" and len(writes) == 1 and writes[0][0] == L._token_hash("tok"),
+          "the person's use restarts the idle clock", f"(got {got!r}, writes {writes!r})")
+
+    # Read once in the background, then used: the use is written from the cache too.
+    pool = UsePool(_session_row(seen_ago=600))
+    reset(pool)
+    await L.session_email("tok", "h")
+    got = await L.session_email("tok", "h", use=True)
+    check(got == "owner@example.com" and len(_use_writes(pool)) == 1,
+          "a use that finds the session cached is written all the same", f"(writes {pool.writes!r})")
+
+    pool = UsePool(_session_row(parent="ph", parent_seen_ago=600))
+    reset(pool)
+    got = await L.session_email("tok", "h", use=True)
+    writes = _use_writes(pool)
+    check(got == "owner@example.com" and len(writes) == 1 and writes[0][2] == "ph",
+          "use on an app origin's session restarts its desktop session's clock too",
+          f"(writes {writes!r})")
+
+    # An app origin's session lives on its desktop session's clock.
+    pool = UsePool(_session_row(seen_ago=0, parent="ph",
+                                parent_seen_ago=L.SESSION_IDLE.total_seconds() + 5))
+    reset(pool)
+    got = await L.session_email("tok", "h")
+    check(got is None, "an app origin's session ends with its desktop session's idle hour", f"(got {got!r})")
+
+
+async def cache_clock():
+    L._owner_email = "owner@example.com"
+    L._signed_out.clear()
+    for what, row in (("its idle hour", lambda: _session_row(seen_ago=L.SESSION_IDLE.total_seconds() - 0.4)),
+                      ("its end (24 hours)", lambda: _session_row(ends_in=0.4))):
+        pool = UsePool(row())
+        reset(pool)
+        first = await L.session_email("tok", "h")
+        await asyncio.sleep(0.6)          # inside the 30 s cache, past the clock
+        second = await L.session_email("tok", "h")
+        ended = any(sql.startswith("DELETE FROM owner_sessions") for sql, _ in pool.writes)
+        check(first == "owner@example.com" and second is None and ended,
+              f"the cache never serves a session past {what}: it is read again and ends",
+              f"(first {first!r}, second {second!r}, writes {pool.writes!r})")
+
+
+def _renew_scope(query=b"use=1", host=None, headers=(), method="GET", path="/__host/renew"):
+    from server import home_origin
+    host = host or home_origin.HOME.host
+    return {"type": "http", "method": method, "path": path, "query_string": query,
+            "headers": [(b"host", host.encode())] + [(k, v) for k, v in headers],
+            "client": ("127.0.0.1", 5000)}
+
+
+async def real_use_marker():
+    from server import home_origin
+    from server.routes import owner as R
+    desk = home_origin.HOME.host
+    app = f"apps-{'a' * 20}-{home_origin.HOME.handle}{home_origin.HOME.zone}"
+    same = [(b"sec-fetch-site", b"same-origin")]
+    cases = [
+        ("the desktop's own report", _renew_scope(headers=same), True),
+        ("... with its Origin", _renew_scope(headers=same + [(b"origin", f"http://{desk}:8800".encode())]),
+         True),
+        ("a caller sending no fetch metadata", _renew_scope(), True),
+        ("a renewal that only asks", _renew_scope(query=b"", headers=same), False),
+        ("use=10", _renew_scope(query=b"use=10", headers=same), False),
+        ("an app origin of this Host, same-site", _renew_scope(headers=[(b"sec-fetch-site", b"same-site")]),
+         False),
+        ("the report on an app origin", _renew_scope(host=app, headers=same), False),
+        ("an Origin naming another host", _renew_scope(headers=[(b"origin", f"http://{app}".encode())]), False),
+        ("a POST", _renew_scope(headers=same, method="POST"), False),
+        ("another path", _renew_scope(headers=same, path="/api/entity/state"), False),
+    ]
+    for label, scope, want in cases:
+        got = S.real_use(scope)
+        check(got is want, f"real use: {label} -> {want}", f"(got {got!r})")
+
+    from starlette.requests import Request
+    seen = []
+
+    async def fake_live(scope, use=False):
+        seen.append(use)
+        return "owner@example.com", "tok"
+    real = R.live_session
+    R.live_session = fake_live
+    try:
+        a = await R.host_renew(Request(_renew_scope(headers=same)))
+        b = await R.host_renew(Request(_renew_scope(query=b"", headers=same)))
+    finally:
+        R.live_session = real
+    check(seen == [True, False] and a.status_code == 204 and b.status_code == 204,
+          "the renewal route counts the report as use and a plain renewal as none", f"(uses {seen!r})")
+
+
+async def page_load_use():
+    from server import home_origin
+    nav = [(b"sec-fetch-mode", b"navigate"), (b"sec-fetch-dest", b"document"),
+           (b"sec-fetch-user", b"?1"), (b"sec-fetch-site", b"same-origin")]
+
+    def scope(headers, method="GET", path="/passkey"):
+        return {"type": "http", "method": method, "path": path, "query_string": b"",
+                "headers": [(b"host", home_origin.HOME.host.encode())] + list(headers),
+                "client": ("127.0.0.1", 5000)}
+
+    def without(name, value=None):
+        return [(k, v) for k, v in nav if k != name] + ([(name, value)] if value is not None else [])
+    cases = [
+        ("a page the person opened", nav, True),
+        ("... typed or bookmarked (Site none)", without(b"sec-fetch-site", b"none"), True),
+        ("a fetch", without(b"sec-fetch-mode", b"cors"), False),
+        ("a frame", without(b"sec-fetch-dest", b"iframe"), False),
+        ("a scripted navigation (no user activation)", without(b"sec-fetch-user"), False),
+        ("a prefetch", without(b"sec-fetch-dest", b"empty") + [(b"sec-purpose", b"prefetch")], False),
+        ("a link from an app origin (same-site)", without(b"sec-fetch-site", b"same-site"), False),
+        ("no fetch metadata at all", [], False),
+    ]
+    for label, headers, want in cases:
+        got = S.user_navigation(scope(headers))
+        check(got is want, f"page load: {label} -> {want}", f"(got {got!r})")
+    check(S.user_navigation(scope(nav, method="POST")) is False, "page load: a POST -> False")
+
+    # Through the gate: on loopback (where the gate checks no session) and from
+    # another address, the page load writes use; a fetch writes none.
+    calls = []
+
+    async def fake_live(sc, use=False):
+        calls.append(use)
+        return "owner@example.com", "tok"
+
+    async def app(sc, receive, send):
+        return None
+    real = S.live_session
+    S.live_session = fake_live
+    try:
+        gate = S.OwnerSessionGate(app)
+        for client in ("127.0.0.1", "203.0.113.9"):
+            for headers in (nav, without(b"sec-fetch-mode", b"cors")):
+                sc = scope(headers)
+                sc["client"] = (client, 5000)
+                await gate(sc, None, None)
+    finally:
+        S.live_session = real
+    # Loopback: the page load is written; a fetch there asks no session at all.
+    check(calls == [True, True, False],
+          "the session gate writes use for a page load (loopback and remote) and never for a fetch",
+          f"(uses {calls!r})")
 
 
 async def non_ascii():
@@ -542,6 +744,10 @@ async def main():
     await burst()
     await password_budget()
     await sign_out_race()
+    await idle_clock()
+    await cache_clock()
+    await real_use_marker()
+    await page_load_use()
     await non_ascii()
     cookies()
     cookie_suffix()

@@ -378,6 +378,17 @@ async def scenario_harness():
         a = await w.op("harness.wake", {"harness": "codex"})
         check(not a["ok"] and a["code"] == 504 and "no build of codex" in a["error"],
               "an engine this machine has not built is refused (no builder in this test)", a)
+        # An image table without the engines' sources: the refusal says so,
+        # since nothing the Host does can fix it.
+        table = open(w.paths.images_json()).read()
+        with open(w.paths.images_json(), "w") as f:
+            json.dump({k: v for k, v in json.loads(table).items() if k != "harness_src"}, f)
+        a = await w.op("harness.wake", {"harness": "codex"})
+        check(not a["ok"] and a["code"] == 504 and "no build of codex" in a["error"]
+              and "named no sources" in a["error"],
+              "an engine with no sources in the image table is refused, saying the release named none", a)
+        with open(w.paths.images_json(), "w") as f:
+            f.write(table)
         # A build record whose image is gone from the store (podman rmi, a
         # prune): the wake builds again instead of asking podman to PULL the
         # image by its id, which failed on every wake (measured on the Lima

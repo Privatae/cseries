@@ -557,6 +557,19 @@ def test_the_window_keeps_its_own_rules():
     assert "Agents app" not in js
 
 
+def test_a_machines_close_is_said_in_words_not_as_raw_evidence_keys():
+    js = _read("system-apps/oversight/app.js")
+    # The two times the ledger keeps in a listener row's evidence
+    # (oversight.py mark_box_closed / the opened and changed lines) have a
+    # label of their own and are taken out of the raw JSON block.
+    assert "timeField('Closed on the machine at', ev.box_closed_at)" in js
+    assert "timeField('Last reported open by the machine at', ev.box_open_seen_at)" in js
+    assert "delete ev.box_closed_at;" in js and "delete ev.box_open_seen_at;" in js
+    # ...and the keys the app reads are the ones the fold writes.
+    sql = _read("brain/mastercode/runtime/oversight.py")
+    assert "'box_closed_at'" in sql and "'box_open_seen_at'" in sql
+
+
 def test_the_views_the_manifest_advertises_are_the_ones_the_app_parses():
     yaml_src = _read("system-apps/oversight/app.yaml")
     js = _read("system-apps/oversight/app.js")

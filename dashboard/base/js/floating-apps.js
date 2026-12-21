@@ -254,22 +254,12 @@ const FloatingApps = (() => {
         //
         // Both endpoints are IN THIS POD — server/routes/inbox.py and
         // server/routes/calendar.py. Both are gated (read:inbox,
-        // read:calendar), so they carry the shell's scoped token. On 401 the
-        // kernel secret rotated: re-mint once and retry, rather than badging 0
-        // for the rest of the session.
-        async function badgeFetch(url) {
-            let r = await fetch(url, {
-                credentials: 'same-origin',
-                headers: ShellToken.headers(),
-            });
-            if (r.status === 401) {
-                await ShellToken.retry();
-                r = await fetch(url, {
-                    credentials: 'same-origin',
-                    headers: ShellToken.headers(),
-                });
-            }
-            return r;
+        // read:calendar), so they go through the shell's scoped token:
+        // sent only once it is there, re-minted once on a 401
+        // (shell-token.js). No token: nothing is sent, the badge keeps its
+        // count.
+        function badgeFetch(url) {
+            return ShellToken.fetch(url);
         }
 
         // The route answers {unread: n} (memory_handlers.handle_inbox_unread_
@@ -278,7 +268,7 @@ const FloatingApps = (() => {
         async function pollCirclesBadge() {
             try {
                 const r = await badgeFetch('/api/inbox/unread-count');
-                if (r.ok) {
+                if (r && r.ok) {
                     const j = await r.json();
                     setBadge('circles', j.unread || 0);
                 }
@@ -299,7 +289,7 @@ const FloatingApps = (() => {
                     order: 'asc', limit: '500',
                 });
                 const r = await badgeFetch('/api/calendar/list?' + q.toString());
-                if (!r.ok) return;
+                if (!r || !r.ok) return;
                 const j = await r.json();
                 const n = (j.events || []).length;
                 window.Taskbar.setBadge('calendar', n,

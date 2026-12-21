@@ -40,7 +40,10 @@ system: true
 #   and its how-to lines live in skills and tool descriptions the Host reads on
 #   demand. Manifest-only; bundle repacked.
 # 0.1.4 (2026-10-18): comments rewritten as plain rationale, with no tracker or review references; no behaviour change.
-version: "0.1.4"
+# 0.1.5 (2026-12-18): a listening port's close shows as "Closed on the machine at <time>" and its last open report as
+# "Last reported open by the machine at <time>", in the finding's detail, instead of raw box_closed_at / box_open_seen_at
+# keys in the Evidence block.
+version: "0.1.5"
 prompt_behavior:
   what_it_is: >
     Oversight is where the user reads the findings you keep about their

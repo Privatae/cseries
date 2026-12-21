@@ -814,3 +814,28 @@ button.net-host-name:focus-visible { outline: 1px solid var(--cseries-ember); ou
 .nac-grant-jobs { display: grid; gap: 6px; margin-top: 8px; }
 .nac-grant-job { display: flex; gap: 8px; align-items: flex-start; }
 .nac-grant-job input { margin-top: 3px; }
+
+/* A phone (window.mobile: responsive, so the app lays out at the phone's own
+   width): the lenses become a row of tabs across the top that scrolls
+   sideways, the lens gets the whole width under it, and Details covers the
+   lens instead of squeezing beside it. After the two blocks above so it wins
+   over the 1040px rail. */
+@media (max-width: 560px) {
+    .net-shell { flex-direction: column; }
+    .net-rail {
+        width: auto;
+        flex-direction: row;
+        gap: var(--space-1);
+        padding: var(--space-2);
+        border-right: 0;
+        border-bottom: 1px solid var(--cseries-seam);
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+    }
+    .net-rail::-webkit-scrollbar { display: none; }
+    .net-rail-btn { flex: 0 0 auto; min-width: 64px; min-height: 44px; }
+    .net-rail-label { display: inline; }
+    .net-main { min-width: 0; }
+    .net-inspector { left: 0; width: auto; max-width: none; }
+}

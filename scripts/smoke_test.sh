@@ -74,6 +74,11 @@ SCNAME="cseries-smoke-strict-$SMOKE_RUN"
 SPGNAME="cseries-smoke-strict-pg-$SMOKE_RUN"
 SPGSOCK_VOL="cseries-smoke-strict-pgsock-$SMOKE_RUN"
 SPGDATA_VOL="cseries-smoke-strict-pgdata-$SMOKE_RUN"
+# Third pod: a Host the way compose.yaml runs one, for the phone layout gate.
+PHCNAME="cseries-smoke-phone-$SMOKE_RUN"
+PHPGNAME="cseries-smoke-phone-pg-$SMOKE_RUN"
+PHPGSOCK_VOL="cseries-smoke-phone-pgsock-$SMOKE_RUN"
+PHPGDATA_VOL="cseries-smoke-phone-pgdata-$SMOKE_RUN"
 SECURITY_MOUNT="$(mktemp -d)"
 # Host-side gates' tempfile scratch lands here and the EXIT trap reaps it
 # (the same leak pre_merge_gates.sh closes; measured 2026-09-25 there).
@@ -83,9 +88,10 @@ export TMPDIR="$SMOKE_SCRATCH"
 # Installed before the preflight exits below so they reap the two dirs too;
 # removing containers and volumes that do not exist yet is a no-op.
 cleanup() {
-    docker rm -f "$CNAME" "$PGNAME" "$SCNAME" "$SPGNAME" >/dev/null 2>&1 || true
+    docker rm -f "$CNAME" "$PGNAME" "$SCNAME" "$SPGNAME" "$PHCNAME" "$PHPGNAME" >/dev/null 2>&1 || true
     docker volume rm -f "$PGSOCK_VOL" "$PGDATA_VOL" \
-                        "$SPGSOCK_VOL" "$SPGDATA_VOL" >/dev/null 2>&1 || true
+                        "$SPGSOCK_VOL" "$SPGDATA_VOL" \
+                        "$PHPGSOCK_VOL" "$PHPGDATA_VOL" >/dev/null 2>&1 || true
     rm -rf "$SECURITY_MOUNT" "$SMOKE_SCRATCH"
 }
 trap cleanup EXIT
@@ -390,6 +396,25 @@ if [[ -z "$ssh_found" ]]; then
 else
     red "FAIL  the Host image carries an SSH client (or lost git):"
     printf '%s\n' "$ssh_found" | sed 's/^/      /'
+    failed=1
+fi
+
+# ── the notices name the versions the image has ─────────────────────────
+# THIRD-PARTY-NOTICES.md section 3, and the crates files and C-library texts
+# it points at, are written for one version of each package. A package that
+# nothing pins installs at the newest release when the image is built, so
+# notices written from an earlier build can name a version this image does not
+# have (the notices said jiter 0.19.0, pip resolved 0.21.0, whose wheel
+# compiles in 41 crates, not 33). This reads the installed versions inside the
+# built image (importlib.metadata, against the notices file the image carries)
+# and fails naming each package and both versions. Fix: regenerate that
+# package's entry (scripts/crate_notices.py; third_party/licenses/SOURCES.md
+# sections 13 and 14) and its section 3 line, then build again.
+if notices_out="$(docker exec "$CNAME" python3 -I /app/scripts/check_notices_wheel_versions.py 2>&1)"; then
+    green "OK    notices — section 3 of THIRD-PARTY-NOTICES.md names every package at the version the image has"
+else
+    red "FAIL  the notices name versions the image does not have:"
+    printf '%s\n' "$notices_out" | sed 's/^/      /'
     failed=1
 fi
 
@@ -4436,6 +4461,58 @@ if (( strict_ok )); then
 else
     failed=1
 fi
+
+# ── C-Series on a phone, with a Host behind it (2026-12-18) ──────────────
+# scripts/test_phone_layout_browser.py, its with-Host half: the desktop, the
+# launcher, the taskbar and the apps a phone owner reaches first, opened in
+# headless Chromium as an iPhone on a Host this image boots; then the views a
+# fresh Host has nothing in (a Workbench project page with a finished and a
+# running run card, a Circles conversation), filled with invented content
+# through `docker exec` and measured: nothing past the right edge, nothing
+# cut off, words a phone can read. The main smoke pod is a platform pod
+# (ENTITY_ID, IPv6-only listener, no owner), so this boots a Host the way
+# compose.yaml does: no ENTITY_ID, an owner set up with the code it logs,
+# reached on a loopback port. One width at the height Safari leaves under
+# its bars keeps it to a couple of minutes; the container-free half runs
+# every width on every change (gates-container-free.d).
+yellow "Running phone layout gate against a Host…"
+docker volume create "${SMOKE_LABELS[@]}" "$PHPGSOCK_VOL" >/dev/null
+docker volume create "${SMOKE_LABELS[@]}" "$PHPGDATA_VOL" >/dev/null
+PHONE_PORT="${SMOKE_PHONE_PORT:-$(( PORT + 1000 ))}"
+docker run --name "$PHPGNAME" -d --rm "${SMOKE_LABELS[@]}" \
+    -v "$PHPGSOCK_VOL:/var/run/postgresql" \
+    -v "$PHPGDATA_VOL:/app/pgdata" \
+    --tmpfs /tmp:rw \
+    "$PG_IMAGE" >/dev/null 2>&1 || true
+docker run --name "$PHCNAME" -d "${SMOKE_LABELS[@]}" \
+    -v "$PHPGSOCK_VOL:/var/run/postgresql" \
+    -p "127.0.0.1:$PHONE_PORT:8800" \
+    -e CSERIES_URL="http://home.cseries.localhost:$PHONE_PORT" \
+    "$IMAGE" >/dev/null 2>&1 || true
+phone_code=""
+phone_deadline=$(( SECONDS + 150 ))
+until [[ -n "$phone_code" ]] && \
+      curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PHONE_PORT/setup" 2>/dev/null; do
+    if (( SECONDS >= phone_deadline )); then
+        break
+    fi
+    phone_code="$(docker logs "$PHCNAME" 2>&1 | sed -nE 's/.*CSERIES SETUP CODE: ([0-9a-f-]+).*/\1/p' | tail -1 || true)"
+    sleep 1
+done
+if [[ -z "$phone_code" ]]; then
+    red "FAIL  phone layout — the Host never logged its setup code in 150s"
+    docker logs --tail=20 "$PHCNAME" 2>&1 || true
+    failed=1
+elif CSERIES_REQUIRE_BROWSER=1 CSERIES_PHONE_HOST="http://home.cseries.localhost:$PHONE_PORT" \
+     CSERIES_PHONE_SETUP_CODE="$phone_code" CSERIES_PHONE_SEED="$PHCNAME,$PHPGNAME" \
+     CSERIES_PHONE_ONLY=390 python3 "$SMOKE_REPO/scripts/test_phone_layout_browser.py"; then
+    green "OK    phone layout — desktop, apps, run cards and conversations fit an iPhone's screen"
+else
+    red "FAIL  phone layout — something on this Host is cut off or past the edge on a phone (see above)"
+    failed=1
+fi
+docker rm -f "$PHCNAME" "$PHPGNAME" >/dev/null 2>&1 || true
+docker volume rm -f "$PHPGSOCK_VOL" "$PHPGDATA_VOL" >/dev/null 2>&1 || true
 
 # ── NATIVE_APPS refuse-to-boot guard ──────────────────────────────────
 # Promoting an app into NATIVE_APPS makes it a kernel refuse-to-boot dependency

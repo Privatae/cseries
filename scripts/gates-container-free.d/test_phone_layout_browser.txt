@@ -1,0 +1,13 @@
+# C-Series on a phone, in headless Chromium as an iPhone (375, 390 and 430
+# wide, device pixel ratio 3, and the height Safari leaves under its bars):
+# the apps a phone owner reaches first render at the phone's own width; the
+# pages before the desktop (set up, sign in, passkeys, this machine, offline)
+# and every view of a cloud machine's unlock page fit the screen, use text a
+# phone can read and inputs it does not zoom into, and have the desktop's dark
+# look; the desktop's icons, launcher and taskbar stay inside the screen, with
+# at least three whole dock icons clear of the tray.
+# The with-Host half (the desktop and those apps on a Host, and a Workbench
+# project page with run cards and a Circles conversation filled with invented
+# content) runs in scripts/smoke_test.sh, on a Host it boots from the image.
+# Needs Playwright and Chromium. Measured on the build machine: 228 checks, about 3 s.
+test_phone_layout_browser.py

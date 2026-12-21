@@ -76,8 +76,11 @@
  *     That is how typing in an isolated app counts without the app being
  *     trusted to say so. A one-second sampler reads it; reading it is not
  *     use, and with no input nothing is sent.
- * The router counts `use=1` only same-origin on a desktop origin, so the
- * same request from an isolated app (same-site) is ignored.
+ * The Host counts `use=1` only same-origin and never on an app origin
+ * (server/middleware/owner_session.py real_use), so the same request from an
+ * isolated app (same-site) is ignored; every other request with the session
+ * cookie, these pings and the shell's polls included, leaves the idle clock
+ * where it was.
  *
  * ONCE THE SESSION IS KNOWN ENDED, THIS PAGE STOPS ASKING. A
  * desktop kept polling about 2,960 requests an hour after its session lapsed

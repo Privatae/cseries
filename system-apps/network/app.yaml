@@ -459,7 +459,23 @@ system: true
 #   /api/network/servers/pair, write:network) and the card shows what the
 #   server said. Offered on a Host with no platform (GET /api/network/bastions
 #   add_server).
-version: "1.25.0"
+# 1.25.1 (2026-12-18): Set up a bastion on a Host whose server keeps
+#   the pairing port shut runs the owner's passkey check on the card itself
+#   when the Host asks for one (the refusal's X-Cseries-Step-Up header), then
+#   sets up again once: no trip to /passkey under a five-minute clock. A Host
+#   with no passkey of its own (a cloud owner who signs in with the machine's
+#   passkey on its unlock page) adds one on the card first, with the
+#   authenticator code when the Host asks for it, and shows its recovery
+#   codes before confirming. Same owner endpoints as /passkey (routes/owner.py).
+#   Asked from the first card ("Open the window to this address"), the check
+#   is a Confirm button beside its address field: that card, its line and its
+#   countdown stay on screen whether the check is made, refused or left.
+# 1.25.2 (2026-12-18): on a phone it renders at the phone's own width
+#   (window.mobile: responsive) instead of being drawn at its desktop width
+#   and shrunk to fit, which left its text too small to read.
+#   On a phone the lenses are a row of tabs across the top, and Details
+#   covers the lens.
+version: "1.25.2"
 # Network is NOT a conversational surface — the user operates it directly and
 # talks to the host in Circles/the Workbench. So this is the code-true source for
 # the ENVIRONMENT CATALOG (topology block + describe_app), NOT a surface_role
@@ -492,6 +508,9 @@ window:
   resizable: true
   min_width: 980
   min_height: 560
+  # Phone mode: render at the phone's own width and reflow, instead of
+  # the shell's scale shim (dashboard/base/js/app-runner.js).
+  mobile: responsive
 
 # Every scope maps to a live route:
 #   write:network                → /api/network/bastions setup + revoke

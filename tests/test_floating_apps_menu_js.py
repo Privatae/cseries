@@ -54,7 +54,8 @@ flex-direction:column;gap:12px}</style></head><body>
 <script>
   window.__launched = []; window.__opened = [];
   window.AppRunner  = { launch: (id) => window.__launched.push(id) };
-  window.ShellToken = { headers: () => ({}), retry: async () => {}, init(){} };
+  window.ShellToken = { headers: () => ({}), retry: async () => null, ready: async () => null,
+                        fetch: async () => null, init(){} };
   window.iconMarkup = () => '<span>C</span>';
   window.open = (url) => { window.__opened.push(url); return null; };
 </script>

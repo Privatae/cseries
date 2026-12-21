@@ -367,6 +367,20 @@ def _url_origin(url: str, *, require_https: bool) -> str:
     return f"{scheme}://{host}:{port}"
 
 
+async def _destination_refusal(url: str) -> str | None:
+    """Why the vault broker would refuse to send to `url`'s host, or None: the
+    broker's own check (server/vault/destination.refusal), with the floor on
+    when the broker would dial this url direct (destination.dials_direct)."""
+    from server.vault import destination
+    parsed = urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    return await destination.refusal(parsed.hostname or "", port,
+                                     internal=destination.dials_direct(url))
+
+
 def _origin_display(origin: str) -> str:
     """The origin as the user should READ it — the default port dropped.
 
@@ -780,6 +794,19 @@ async def add_channel(pool, entity_id: int, *, name: str, kind: str,
                 (action.get("url") or "").strip(), require_https=True))
         except ReachoutError:
             raise
+        # NEVER THIS HOST, AND NEVER THE OWNER'S NETWORK WHEN THE CALL GOES
+        # DIRECT. The fire goes through the vault broker, which refuses this
+        # Host itself and, for a call it dials with no proxy (a C-Series
+        # Host), any address not on the internet (server/vault/destination.py).
+        # The same check runs here, on the url as written, so a channel the
+        # broker would refuse at every fire is not built, and the user hears
+        # why while they are here, before their code is spent. The fire-time
+        # check is still the wall: a name can answer differently later.
+        _why = await _destination_refusal((action.get("url") or "").strip())
+        if _why:
+            raise ReachoutError(
+                f"a reach-out channel cannot send the key {action.get('cred_name')!r} "
+                f"to {_dest}: {_why}")
         from server.network import nac_stepup
         if not await nac_stepup.verify_stepup(pool, str(stepup_code or "")):
             raise ReachoutError(

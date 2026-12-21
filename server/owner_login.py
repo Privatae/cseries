@@ -66,16 +66,20 @@ _SCRYPT_N, _SCRYPT_R, _SCRYPT_P, _SCRYPT_LEN = 2 ** 17, 8, 1, 32
 _SCRYPT_MAXMEM = 256 * 1024 * 1024
 
 # A verified session is trusted for this long before the database is asked
-# again, so loading a page with fifty assets is one query, not fifty.
+# again, so loading a page with fifty assets is one query, not fifty. Never
+# past what the row said: a cached session whose idle hour or 24 hours ran
+# out meanwhile is read again (and ends there).
 _CACHE_S = 30.0
-# How often a session's last_seen_at is written while it is in use.
+# How often a session's last_seen_at is written while the person uses it.
 _TOUCH_S = 60.0
 
 _setup_code: Optional[str] = None
 _owner_email: Optional[str] = None
 _cookie_suffix: Optional[str] = None
-# token hash -> (email, checked at, origin, parent hash or None)
-_cache: dict[str, tuple[str, float, str, Optional[str]]] = {}
+# token hash -> (email, checked at, origin, parent hash or None, last use,
+# end): `last use` and `end` are the clock that decides it (the desktop
+# session's for a child), as the row said when it was read.
+_cache: dict[str, tuple[str, float, str, Optional[str], datetime, datetime]] = {}
 _touched: dict[str, float] = {}               # token hash -> last write
 # who -> (wrong tries, locked until, last wrong try), oldest first. Bounded:
 # an entry is forgotten _FAILURE_FORGET_S after its wait ends, and past
@@ -610,18 +614,51 @@ def _gone(h: str, parent: Optional[str]) -> bool:
     return h in _signed_out or (parent is not None and parent in _signed_out)
 
 
-async def session_email(token: Optional[str], host: str) -> Optional[str]:
+def _live(seen: Optional[datetime], ends: Optional[datetime], now: datetime) -> bool:
+    """Whether a session last used at `seen`, ending at `ends`, lives at `now`:
+    used within the idle hour, and before its end."""
+    return seen is not None and ends is not None and ends > now and now - seen <= SESSION_IDLE
+
+
+async def _note_use(h: str, parent: Optional[str], now: datetime, now_m: float) -> bool:
+    """Write the person's use on session `h` and on the desktop session it was
+    joined from: an app origin's use is its desktop's. At most one write per
+    _TOUCH_S; True when this one wrote."""
+    if now_m - _touched.get(h, 0.0) < _TOUCH_S:
+        return False
+    pool = _pool()
+    if pool is None:
+        return False
+    await pool.execute("UPDATE owner_sessions SET last_seen_at = $2 "
+                       "WHERE token_hash = $1 OR token_hash = $3", h, now, parent)
+    _touched[h] = now_m
+    return True
+
+
+async def session_email(token: Optional[str], host: str, use: bool = False) -> Optional[str]:
     """The owner's email when `token` is a live session issued on `host`,
     else None. An app origin's session is live only while the desktop session
-    it joined from is; using it counts as using that one."""
+    it joined from is, and on that one's clock.
+
+    `use`: this request is the person's own use (the desktop's real-use report,
+    owner_session.real_use), which restarts the idle hour. Nothing else does:
+    a request that only carries the cookie (a poll, a renewal that asks, a
+    frame loading) reads the session and leaves its clock alone, so a tab left
+    open ends an hour after the person last used it, and a person using the
+    Host keeps it up to SESSION_MAX."""
     if not token or len(token) > 200 or _owner_email is None:
         return None
     host = (host or "").lower()
     h = _token_hash(token)
     now_m = time.monotonic()
+    now = datetime.now(timezone.utc)
     hit = _cache.get(h)
-    if hit and now_m - hit[1] < _CACHE_S:
-        return hit[0] if hit[2] == host and not _gone(h, hit[3]) else None
+    if hit and now_m - hit[1] < _CACHE_S and _live(hit[4], hit[5], now):
+        if hit[2] != host or _gone(h, hit[3]):
+            return None
+        if use and await _note_use(h, hit[3], now, now_m):
+            _cache[h] = hit[:4] + (now, hit[5])
+        return hit[0]
     if h in _signed_out:
         return None
     pool = _pool()
@@ -632,7 +669,6 @@ async def session_email(token: Optional[str], host: str) -> Optional[str]:
         "       p.last_seen_at AS parent_seen, p.expires_at AS parent_expires "
         "  FROM owner_sessions s LEFT JOIN owner_sessions p ON p.token_hash = s.parent "
         " WHERE s.token_hash = $1", h)
-    now = datetime.now(timezone.utc)
     if row is None:
         _cache.pop(h, None)
         return None
@@ -640,19 +676,19 @@ async def session_email(token: Optional[str], host: str) -> Optional[str]:
     # Whose clock decides: the desktop session's, for a child.
     seen, ends = ((row["parent_seen"], row["parent_expires"]) if parent
                   else (row["last_seen_at"], row["expires_at"]))
-    if seen is None or ends <= now or row["expires_at"] <= now or now - seen > SESSION_IDLE:
+    if ends is not None and row["expires_at"] < ends:
+        ends = row["expires_at"]
+    if not _live(seen, ends, now):
         _cache.pop(h, None)
         await pool.execute("DELETE FROM owner_sessions WHERE token_hash = $1", h)
         return None
     if row["origin"] != host:
         return None
-    if now_m - _touched.get(h, 0.0) >= _TOUCH_S:
-        await pool.execute("UPDATE owner_sessions SET last_seen_at = $2 "
-                           "WHERE token_hash = $1 OR token_hash = $3", h, now, parent)
-        _touched[h] = now_m
+    if use and await _note_use(h, parent, now, now_m):
+        seen = now
     if _gone(h, parent):   # signed out while this check was reading the row
         return None
-    _cache[h] = (_owner_email, now_m, row["origin"], parent)
+    _cache[h] = (_owner_email, now_m, row["origin"], parent, seen, ends)
     return _owner_email
 
 

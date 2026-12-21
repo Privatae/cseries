@@ -1001,3 +1001,81 @@ body.design-bar-top .tray-panel {
     top: calc(var(--design-bar-top, 0px) + 8px);
     bottom: auto;
 }
+
+/* ════════════════════════════════════════════════════════════════
+ * PHONE
+ *
+ * The same breakpoint as js/viewport.js (CSeriesViewport, the shell's
+ * one definition of phone mode); floating-apps.css repeats it the same
+ * way. Nothing here may be wider than the screen: a phone browser shows
+ * less height than its screen (Safari's bars), and the desktop's
+ * column-first icon flow then grew columns off the right edge, where
+ * #desktop's overflow cut them off.
+ * ════════════════════════════════════════════════════════════════ */
+@media (max-width: 768px), (pointer: coarse) and (max-width: 1024px) {
+    /* Icons in rows across the screen, scrolling down when there are
+       more than fit: every one is reachable, none is off to the side. */
+    #desktop-icons {
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        max-height: none;
+        padding: var(--space-5) var(--space-3) var(--space-12);
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+        grid-auto-rows: min-content;
+        justify-items: center;
+        align-content: start;
+        gap: var(--space-4) var(--space-2);
+        overflow-x: hidden;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    .desktop-icon {
+        width: 96px;
+    }
+    .presence-line {
+        left: var(--space-3);
+        right: var(--space-3);
+        bottom: var(--space-2);
+        max-width: none;
+        text-align: center;
+    }
+
+    /* The taskbar keeps its dock: the Host's name gives way to the
+       status dot, and the spacing tightens, so pinned and open apps fit
+       between the Apps button and the tray. */
+    #taskbar {
+        gap: var(--space-2);
+        padding: 0 var(--space-2);
+    }
+    #taskbar-right {
+        gap: var(--space-1);
+        padding-right: 0;
+    }
+    #entity-name {
+        display: none;
+    }
+    /* The machine chip shows the memory in use; " of 4.0G · 0.8%" is in
+       its panel (js/tray-status.js writes the two parts as two spans).
+       Without the rest, a 375px screen shows four whole dock icons. */
+    .tray-chip {
+        padding: 0 var(--space-1);
+    }
+    .tray-chip .tray-more {
+        display: none;
+    }
+    /* A dock longer than its room scrolls sideways: it comes to rest with
+       a whole icon at its left edge, and its right edge fades, so the
+       icon there reads as "more this way" instead of slipping under the
+       tray. */
+    #taskbar-center {
+        scroll-snap-type: x proximity;
+        -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+        mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+    }
+    #taskbar-center .dock-item {
+        scroll-snap-align: start;
+    }
+}

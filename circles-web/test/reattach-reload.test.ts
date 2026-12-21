@@ -6,6 +6,7 @@ import {
   type FeedFloor,
   mergeHistory,
   rejoinOnReload,
+  rejoinOnWake,
   runningTopic,
   visitRows,
 } from "../src/lib/history-merge.ts";
@@ -176,8 +177,10 @@ test("the page uses both on reload: the re-read keeps a re-joined turn's rows, t
   assert.ok(/visitRows\(mapThreadMessages\(r\.data\.messages, true\), was, messagesRef\.current\)/.test(host),
     "reloadFeed cuts the feed with visitRows, against what is on screen");
   assert.ok(!/\.filter\(\(m\) => m\.createdAt > floorRef\.current\)/.test(host), "no cut at the opening floor alone");
-  assert.ok(/rejoinOnReload\(last, \{[\s\S]{0,600}moved: \(\) =>\s*off \|\|\s*savedRef\.current != null \|\|\s*statusRef\.current === "submitted" \|\|\s*statusRef\.current === "streaming"/.test(host),
-    "the boot re-joins a turn on another topic when its own topic has none, unless the page moved on");
+  assert.ok(/rejoinOnReload\(last, rejoinIoRef\.current\(last, \(\) => off\)\)/.test(host),
+    "the boot re-joins a turn on another topic when its own topic has none");
+  assert.ok(/moved: \(\) =>\s*gone\(\) \|\|\s*savedRef\.current != null \|\|\s*statusRef\.current === "submitted" \|\|\s*statusRef\.current === "streaming"/.test(host),
+    "a re-join adopts no other topic once the page moved on");
 });
 
 /** The boot's re-join, with the page's reads and its state faked. */
@@ -223,4 +226,79 @@ test("a send made while the running turns were read keeps its topic: the other t
     assert.equal(await r.run(), null);
     assert.deepEqual(r.did, ["reattach:original"], `moved after ${when}`);
   }
+});
+
+// The phone case: a message on a topic the Host opened for it, the phone's
+// connection drops mid-turn, the page reloads. The page opens on the topic of
+// the person's newest saved message, which may still be the topic before.
+const PREV = "4e2a9c10-7b3d-4f21-a8c5-2d9e61b0f3a7";
+const NEW = "b81f5d36-0c4e-4a9b-9e72-5c3a07d1e4f8";
+
+/** A re-join's reads and the page's state, faked: the turn runs on
+ * `runningOn`; `streaming`: this page still follows a live stream. */
+const page = (o: { runningOn: string | null; streaming?: boolean }) => {
+  const did: string[] = [];
+  return {
+    did,
+    io: {
+      reattach: async (topic: string) => {
+        did.push(`reattach:${topic}`);
+        return !o.streaming && topic === o.runningOn;
+      },
+      turns: async () => {
+        did.push("turns");
+        return o.runningOn ? [{ status: "running", thread_key: `thread|7|${o.runningOn}`, started_at: 1 }] : [];
+      },
+      same: (a: string, b: string) => a === b,
+      moved: () => o.streaming === true,
+      adopt: (topic: string) => did.push(`adopt:${topic}`),
+    },
+  };
+};
+
+test("a reload after a dropped connection re-joins the turn running on the new topic the Host opened", async () => {
+  const p = page({ runningOn: NEW });
+  assert.equal(await rejoinOnReload(PREV, p.io), NEW);
+  assert.deepEqual(p.did, [`reattach:${PREV}`, "turns", `adopt:${NEW}`, `reattach:${NEW}`]);
+  // The person's message already saved on the new topic: followed at once.
+  const q = page({ runningOn: NEW });
+  assert.equal(await rejoinOnReload(NEW, q.io), null);
+  assert.deepEqual(q.did, [`reattach:${NEW}`]);
+});
+
+test("a wake on the blank page a reload opened re-joins the turn whose stream died with the connection", async () => {
+  // Shows the topic the reload re-joined: its turn is followed again.
+  const p = page({ runningOn: NEW });
+  assert.deepEqual(await rejoinOnWake(undefined, NEW, p.io), { attached: true, other: null });
+  assert.deepEqual(p.did, [`reattach:${NEW}`]);
+  // Shows nothing yet, or the topic before: the turn running on any topic.
+  const q = page({ runningOn: NEW });
+  assert.deepEqual(await rejoinOnWake(undefined, PREV, q.io), { attached: true, other: NEW });
+  assert.deepEqual(q.did, [`reattach:${PREV}`, "turns", `adopt:${NEW}`, `reattach:${NEW}`]);
+  // No turn runs: nothing is followed and nothing moves (the page is read).
+  const r = page({ runningOn: null });
+  assert.deepEqual(await rejoinOnWake(null, "original", r.io), { attached: false, other: null });
+  assert.deepEqual(r.did, ["reattach:original", "turns"]);
+});
+
+test("a wake on a page with a topic follows that topic's turn only; a live stream is left alone", async () => {
+  const p = page({ runningOn: NEW });
+  assert.deepEqual(await rejoinOnWake(PREV, PREV, p.io), { attached: false, other: null });
+  assert.deepEqual(p.did, [`reattach:${PREV}`]);
+  const q = page({ runningOn: NEW, streaming: true });
+  assert.deepEqual(await rejoinOnWake(undefined, PREV, q.io), { attached: false, other: null });
+  assert.deepEqual(q.did, [`reattach:${PREV}`]);
+});
+
+test("the page's wake handler re-joins with no topic too (it returned early without one)", async () => {
+  const fs = await import("node:fs");
+  const host = fs.readFileSync(new URL("../src/cards/use-host-thread.ts", import.meta.url), "utf8");
+  const at = host.indexOf("const onWake = () => {");
+  assert.ok(at > 0, "the wake handler");
+  const effect = host.slice(host.lastIndexOf("useEffect(() => {", at), at);
+  assert.ok(!/if \(!threadId\) return;/.test(effect), "no early return on a page with no topic");
+  const body = host.slice(at, at + 700);
+  assert.ok(/rejoinOnWake\(threadId, shows, rejoinIoRef\.current\(shows, \(\) => false\)\)/.test(body),
+    "the wake re-joins through rejoinOnWake");
+  assert.ok(/window\.addEventListener\("online", onWake\)/.test(host.slice(at, at + 1200)), "network back is a wake");
 });

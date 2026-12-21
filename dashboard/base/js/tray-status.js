@@ -52,12 +52,24 @@
         // routes/system.py) so the tray, the App Store strip and the host all
         // quote one number.
         const agg = machineMemory(j);
-        const parts = [];
-        if (agg.used != null) {
-            parts.push(fmtBytes(agg.used) + (agg.limit ? ' of ' + fmtBytes(agg.limit) : ''));
+        // Two spans: the memory in use, then the rest (" of 4.0G · 0.8%").
+        // On a phone the rest gives way (desktop.css, PHONE) so the dock
+        // keeps its room; the chip's text reads the same everywhere else.
+        const first = agg.used != null ? fmtBytes(agg.used) : '';
+        const rest = [];
+        if (agg.used != null && agg.limit) rest.push(' of ' + fmtBytes(agg.limit));
+        if (j.cpu && j.cpu.percent != null) rest.push((first || rest.length ? ' · ' : '') + j.cpu.percent + '%');
+        if (!first && !rest.length) {
+            chip.textContent = '—';
+        } else {
+            const used = document.createElement('span');
+            used.className = 'tray-used';
+            used.textContent = first || rest.join('');
+            const more = document.createElement('span');
+            more.className = 'tray-more';
+            more.textContent = first ? rest.join('') : '';
+            chip.replaceChildren(used, more);
         }
-        if (j.cpu && j.cpu.percent != null) parts.push(j.cpu.percent + '%');
-        chip.textContent = parts.length ? parts.join(' · ') : '—';
         chip.title = agg.limit
             ? 'Your machine — memory in use, out of the memory limit set for this Host'
               + (agg.partial ? ' (something is not reporting)' : '')

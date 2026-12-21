@@ -58,7 +58,11 @@ export const MessageContent = ({
 }: MessageContentProps) => (
   <div
     className={cn(
-      "is-user:dark flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden text-sm",
+      // [overflow-wrap:break-word]: a word or an inline `code` longer than
+      // the line (a long name, an address) breaks at the edge instead of
+      // running under it, where overflow-hidden cut it off on a phone.
+      // Tables and code blocks keep their own sideways scroll.
+      "is-user:dark flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden text-sm [overflow-wrap:break-word]",
       "group-[.is-user]:ml-auto group-[.is-user]:rounded-lg group-[.is-user]:bg-secondary group-[.is-user]:px-4 group-[.is-user]:py-3 group-[.is-user]:text-foreground",
       "group-[.is-assistant]:text-foreground",
       className

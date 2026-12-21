@@ -5,7 +5,7 @@ updates the status of every item here ([docs/RELEASING.md](docs/RELEASING.md)).
 Other documents in this repository say whether each paid offering is on sale,
 and link here for the rest.
 
-Last updated 2026-12-09. An estimate is our guess, counted from that date.
+Last updated 2026-12-18. An estimate is our guess, counted from that date.
 It is not a promised date, and it is changed here when it moves.
 
 - **Available**: in a published release, or on sale.

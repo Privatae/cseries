@@ -212,3 +212,36 @@ span.keys-slot.filled:hover { border-color: rgba(79, 127, 106, 0.5); color: var(
     border: 1px dashed rgba(156, 163, 175, 0.5); border-radius: 999px;
     color: rgba(156, 163, 175, 0.9); text-transform: uppercase; letter-spacing: 0.05em;
 }
+
+/* A phone (window.mobile: responsive, so Keys lays out at the phone's own
+   width): the section menu becomes a row of tabs across the top that
+   scrolls sideways, and the section gets the whole width under it. A
+   provider's name sits over its slots, and a credential's buttons wrap
+   under its name, so nothing runs past the right edge. */
+@media (max-width: 560px) {
+    .keys-body { flex-direction: column; }
+    .keys-menu {
+        flex: 0 0 auto;
+        flex-direction: row;
+        gap: var(--space-1, 4px);
+        padding: var(--space-2, 8px);
+        border-right: 0;
+        border-bottom: 1px solid rgba(156, 163, 175, 0.12);
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+    }
+    .keys-menu::-webkit-scrollbar { display: none; }
+    .keys-menu-item { flex: 0 0 auto; width: auto; min-height: 44px; font-size: 14px; }
+    .keys-main { padding: 12px; }
+    .keys-provider { flex-direction: column; align-items: stretch; gap: 6px; }
+    .keys-provider-name { flex: 0 0 auto; font-size: 14px; }
+    .keys-row { flex-wrap: wrap; }
+    .keys-row-main { flex-basis: 100%; }
+    .keys-row-actions { flex-wrap: wrap; }
+    .keys-row-name { font-size: 14px; overflow-wrap: anywhere; }
+    .keys-slot { min-height: 36px; font-size: 13px; }
+    .keys-qr { width: 168px; height: 168px; }
+    .keys-input { font-size: 16px; }
+    .app-footer { flex-wrap: wrap; gap: 4px; }
+}

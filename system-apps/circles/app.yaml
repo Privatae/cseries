@@ -483,7 +483,15 @@ system: false
 #   Circles points at it: no draft or question waits on you, a support link
 #   says why, and the notices it carried wait on you instead. Bundle rebuilt,
 #   repacked and re-signed.
-version: "0.16.17"
+# 0.16.18: the blank page a reload opens re-joins a turn again when the tab
+#   is shown or the network comes back: the turn on the topic it shows, else
+#   one running on any topic. It used to do nothing there until a topic was
+#   open, so a reply whose stream died with a phone's connection was not
+#   followed again. Bundle rebuilt, repacked and re-signed.
+# 0.16.19 (2026-12-18): on a phone, a long word, an address or an inline
+#   `code` in a conversation breaks at the edge instead of being cut off on
+#   the right. Bundle rebuilt, repacked and re-signed.
+version: "0.16.19"
 # 0.15.0 (2026-10-10): the
 #   cards, on their own address. cards.html, beside index.html in this
 #   bundle, draws Circles as a deck of cards: each contact one card, the

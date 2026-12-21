@@ -220,32 +220,57 @@ export function runningTopic(
   return best ? best.topic : null;
 }
 
+/** What a re-join reads and does (use-host-thread): `reattach` follows the
+ * turn running on a topic (false when none runs there, or the page is busy);
+ * `turns` reads the entity-wide running turns; `moved` says the page moved on
+ * while this read (a send is under way, a page was opened, the page closed);
+ * `adopt` moves the chat's thread key to a topic. */
+export type RejoinIo = {
+  reattach: (topic: string) => Promise<boolean>;
+  turns: () => Promise<Parameters<typeof runningTopic>[0]>;
+  same: (a: string, b: string) => boolean;
+  moved: () => boolean;
+  adopt: (topic: string) => void;
+};
+
+/** The turn running on `opened`, else the newest turn running on any other
+ * topic of the conversation. `attached`: a turn is followed now; `other`: the
+ * other topic it runs on, when it was that one.
+ *
+ * The other topic is not adopted when the page moved on while the turns were
+ * read: adopting it moves the chat's thread key, and a send in flight would
+ * have its stream, its pop-ups and its held words filed under a topic it is
+ * not in. */
+async function rejoin(opened: string, io: RejoinIo): Promise<{ attached: boolean; other: string | null }> {
+  if (await io.reattach(opened)) return { attached: true, other: null };
+  if (io.moved()) return { attached: false, other: null };
+  const other = runningTopic(await io.turns());
+  if (other == null || io.same(other, opened) || io.moved()) return { attached: false, other: null };
+  io.adopt(other);
+  return (await io.reattach(other)) ? { attached: true, other } : { attached: false, other: null };
+}
+
 /** A reload's re-join (use-host-thread boot): the turn running on the topic
  * the page opened on (`opened`), else the newest turn running on any other
  * topic, whose topic the page then shows. Returns that other topic when it
- * was re-joined, else null (one was re-joined on `opened`, or none runs).
- *
- * `moved`: the page moved on while the turns were read (a send is under
- * way, a page was opened, the page closed). The other topic is not adopted
- * then: adopting it moves the chat's thread key, and a send in flight would
- * have its stream, its pop-ups and its held words filed under a topic it is
- * not in. */
-export async function rejoinOnReload(
-  opened: string,
-  io: {
-    reattach: (topic: string) => Promise<boolean>;
-    turns: () => Promise<Parameters<typeof runningTopic>[0]>;
-    same: (a: string, b: string) => boolean;
-    moved: () => boolean;
-    adopt: (topic: string) => void;
-  },
-): Promise<string | null> {
-  if (await io.reattach(opened)) return null;
-  if (io.moved()) return null;
-  const other = runningTopic(await io.turns());
-  if (other == null || io.same(other, opened) || io.moved()) return null;
-  io.adopt(other);
-  return (await io.reattach(other)) ? other : null;
+ * was re-joined, else null (one was re-joined on `opened`, or none runs). */
+export async function rejoinOnReload(opened: string, io: RejoinIo): Promise<string | null> {
+  return (await rejoin(opened, io)).other;
+}
+
+/** A wake's re-join (the tab shown again, the network back): a page on a
+ * topic (`topic`) follows the turn running on that topic. A page with no
+ * topic (the blank page a reload opens, where a turn on another topic may
+ * have been re-joined) re-joins as a reload does, from the topic it shows
+ * (`shows`), else the newest turn running on any topic: its stream may have
+ * died with the connection while the turn ran on. */
+export async function rejoinOnWake(
+  topic: string | null | undefined,
+  shows: string,
+  io: RejoinIo,
+): Promise<{ attached: boolean; other: string | null }> {
+  if (topic) return { attached: await io.reattach(topic), other: null };
+  return rejoin(shows, io);
 }
 
 /** Stamp a turn's token on its assistant echo, on the user echo that prompted

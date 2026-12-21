@@ -89,6 +89,9 @@
             const body = await r.text().catch(() => '');
             const err = new Error(friendlyError(r.status, body));
             err.status = r.status;
+            // A pairing refusal names the check it wants (PAIRING_CHECK_HEADER,
+            // routes/network.py): "passkey" or "add-passkey".
+            err.stepUp = (r.headers && r.headers.get('X-Cseries-Step-Up')) || '';
             throw err;
         }
         return r.json();
@@ -4675,6 +4678,183 @@
         pairCountdown = setInterval(tick, 1000);
     }
 
+    // ── The passkey check a pairing needs, run on this card ────────────────
+    // A Host whose server keeps its pairing port shut opens it only after a
+    // check with the Host's OWN passkey in the last five minutes
+    // (routes/network.py _pairing_check_needed). This app runs on the
+    // desktop's own address, so the owner's passkey (its relying party is the
+    // desktop's name) works here as it does on /passkey, with the same
+    // endpoints (routes/owner.py): no trip to another page under a clock.
+    // On a cloud machine the person may have no Host passkey yet (they sign in
+    // with the machine's passkey on its unlock page): then the card adds one
+    // first, shows its recovery codes once, and confirms with it.
+    const pk64 = {
+        dec(s) {
+            s = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+            s += '==='.slice((s.length + 3) % 4);
+            return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
+        },
+        enc(buf) {
+            let s = '';
+            new Uint8Array(buf).forEach((x) => { s += String.fromCharCode(x); });
+            return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        },
+    };
+    const pkIds = (list) => (list || []).map((c) => Object.assign({}, c, { id: pk64.dec(c.id) }));
+    function pkCreationOptions(o) {
+        if (window.PublicKeyCredential && PublicKeyCredential.parseCreationOptionsFromJSON) {
+            return PublicKeyCredential.parseCreationOptionsFromJSON(o);
+        }
+        return Object.assign({}, o, { challenge: pk64.dec(o.challenge),
+            user: Object.assign({}, o.user, { id: pk64.dec(o.user.id) }),
+            excludeCredentials: pkIds(o.excludeCredentials) });
+    }
+    function pkRequestOptions(o) {
+        if (window.PublicKeyCredential && PublicKeyCredential.parseRequestOptionsFromJSON) {
+            return PublicKeyCredential.parseRequestOptionsFromJSON(o);
+        }
+        return Object.assign({}, o, { challenge: pk64.dec(o.challenge), allowCredentials: pkIds(o.allowCredentials) });
+    }
+    function pkCredentialJSON(c) {
+        if (typeof c.toJSON === 'function') { try { return c.toJSON(); } catch (e) { /* below */ } }
+        const r = c.response;
+        const out = { id: c.id, rawId: pk64.enc(c.rawId), type: c.type,
+            clientExtensionResults: c.getClientExtensionResults ? c.getClientExtensionResults() : {},
+            response: { clientDataJSON: pk64.enc(r.clientDataJSON) } };
+        if (c.authenticatorAttachment) out.authenticatorAttachment = c.authenticatorAttachment;
+        if (r.attestationObject) {
+            out.response.attestationObject = pk64.enc(r.attestationObject);
+            out.response.transports = r.getTransports ? r.getTransports() : [];
+        }
+        if (r.authenticatorData) {
+            out.response.authenticatorData = pk64.enc(r.authenticatorData);
+            out.response.signature = pk64.enc(r.signature);
+            if (r.userHandle) out.response.userHandle = pk64.enc(r.userHandle);
+        }
+        return out;
+    }
+    async function pkPost(url, body) {
+        const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                     body: JSON.stringify(body || {}), credentials: 'same-origin' });
+        const j = await r.json().catch(() => ({}));
+        return { ok: r.ok, j: j || {} };
+    }
+    // One owner passkey ceremony ('register' adds one, 'stepup' checks one),
+    // exactly as the /passkey page runs it.
+    async function ownerPasskeyCeremony(name, create, body) {
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+            return { ok: false, j: { error: "This browser can't use a passkey. Open " + location.origin
+                                            + '/passkey on a browser that can.' } };
+        }
+        const a = await pkPost('/api/owner/passkey/' + name + '/options', body);
+        if (!a.ok) return a;
+        let cred;
+        try {
+            cred = create ? await navigator.credentials.create({ publicKey: pkCreationOptions(a.j.options) })
+                          : await navigator.credentials.get({ publicKey: pkRequestOptions(a.j.options) });
+        } catch (e) {
+            return { ok: false, j: { error: 'The passkey was not used (the prompt was closed or ran out). Try again.' } };
+        }
+        if (!cred) return { ok: false, j: { error: 'The passkey was not used. Try again.' } };
+        return pkPost('/api/owner/passkey/' + name + '/verify', { ceremony: a.j.ceremony, credential: pkCredentialJSON(cred) });
+    }
+    function pkSay(text, isError) {
+        const el = $('pk-msg');
+        if (!el) return;
+        el.textContent = text || '';
+        el.classList.toggle('error', !!isError);
+    }
+    // The card a refused pairing turns into. `e` is the refusal (its message
+    // and the check it names); `setup` is what to ask again once checked.
+    function showPairingCheck(e, setup) {
+        const adding = e.stepUp === 'add-passkey';
+        const rows = [['why', e.message]];
+        if (adding) {
+            rows.push(['authenticator code',
+                '<div id="pk-code-box" hidden><input id="pk-code" class="cseries-input" inputmode="numeric" '
+                + 'autocomplete="one-time-code" placeholder="6-digit code" aria-label="Authenticator code"></div>'
+                + '<span class="label-sys">Asked only when this Host has an authenticator code set up.</span>',
+                null, true]);
+        }
+        rows.push(['', '<div id="pk-msg" class="label-sys" role="status"></div>', null, true]);
+        openInspector('Set up a bastion', rows, [{
+            label: adding ? "Add this Host's passkey" : 'Confirm with your passkey', cls: 'primary',
+            onClick: (ev) => runPairingCheck(ev, adding, setup),
+        }]);
+    }
+    async function runPairingCheck(ev, adding, setup) {
+        const btn = ev && ev.currentTarget;
+        if (btn) btn.disabled = true;
+        pkSay(adding ? 'Adding this Host’s passkey…' : 'Checking your passkey…');
+        try {
+            if (adding) {
+                const codeEl = $('pk-code');
+                const typed = codeEl ? codeEl.value.replace(/\s/g, '') : '';
+                const added = await ownerPasskeyCeremony('register', true, typed ? { code: typed } : {});
+                if (codeEl) codeEl.value = '';
+                if (!added.ok) {
+                    if (added.j.code_needed && $('pk-code-box')) { $('pk-code-box').hidden = false; codeEl.focus(); }
+                    pkSay(added.j.error || 'The passkey was not added. Try again.', true);
+                    return;
+                }
+                const codes = added.j.recovery_codes || [];
+                if (codes.length) { showNewRecoveryCodes(codes, setup); return; }
+            }
+            await confirmAndSetUp(setup);
+        } finally {
+            if (btn && btn.isConnected) btn.disabled = false;
+        }
+    }
+    // A first passkey comes with recovery codes, shown this once: the card
+    // keeps them in view until the person says they are kept, then confirms.
+    function showNewRecoveryCodes(codes, setup) {
+        const list = codes.map((c) => '<li class="mono">' + esc(c) + '</li>').join('');
+        openInspector('Set up a bastion', [
+            ['passkey', "Added. This Host now has a passkey of its own."],
+            ['recovery codes', '<ol class="net-codes">' + list + '</ol><span class="label-sys">Each one signs you '
+                + 'in once if you lose your passkey. This Host shows them only now: keep them somewhere safe.</span>',
+                null, true],
+            ['', '<div id="pk-msg" class="label-sys" role="status"></div>', null, true],
+        ], [{
+            label: 'Kept them: confirm with your passkey', cls: 'primary',
+            onClick: async (ev) => {
+                const btn = ev && ev.currentTarget;
+                if (btn) btn.disabled = true;
+                try { await confirmAndSetUp(setup); } finally { if (btn && btn.isConnected) btn.disabled = false; }
+            },
+        }]);
+    }
+    // The first card's own check (setupBastion, asked from that card): run
+    // beside its address field, then the same window asked for again once.
+    let cardCheckAsk = null;
+    async function runCardCheck(btn) {
+        const ask = cardCheckAsk;
+        if (!ask || btn.disabled) return;
+        const say = (text, isError) => {
+            const el = $('pair-from-error');
+            if (!el) return;
+            el.textContent = text || '';
+            el.classList.toggle('error', !!isError);
+        };
+        btn.disabled = true;
+        try {
+            say('Checking your passkey…');
+            const checked = await ownerPasskeyCeremony('stepup', false);
+            if (!checked.ok) { say(checked.j.error || 'The passkey check did not pass. Try again.', true); return; }
+            cardCheckAsk = null;
+            btn.hidden = true;
+            await setupBastion(Object.assign({}, ask, { afterCheck: true }));
+        } finally {
+            btn.disabled = false;
+        }
+    }
+    async function confirmAndSetUp(setup) {
+        pkSay('Checking your passkey…');
+        const checked = await ownerPasskeyCeremony('stepup', false);
+        if (!checked.ok) { pkSay(checked.j.error || 'The passkey check did not pass. Try again.', true); return; }
+        await setupBastion(Object.assign({}, setup || {}, { afterCheck: true }));
+    }
+
     // `opts.pairFrom` asks for the pairing window to open to that address
     // instead of this browser's (a machine on another network). A click handler
     // passes its event here, which has no pairFrom.
@@ -4686,6 +4866,11 @@
     async function setupBastion(opts) {
         const pairFrom = (opts && typeof opts.pairFrom === 'string') ? opts.pairFrom.trim() : '';
         const replaces = (opts && typeof opts.replaces === 'string') ? opts.replaces : '';
+        const afterCheck = !!(opts && opts.afterCheck);
+        // Asked from the first card ("Open the window to this address"): that
+        // card stays on screen throughout, its line and countdown with it, and
+        // what happens is said beside its address field, a passkey check
+        // included (runCardCheck).
         const errEl = replaces ? $('pair-from-error') : null;
         const goEl = replaces ? $('pair-from-go') : null;
         // No name prompt — the bastion reports its own hostname on first check-in,
@@ -4707,6 +4892,23 @@
                 body: JSON.stringify(ask),
             });
         } catch (e) {
+            // The Host wants a passkey check first (routes/network.py
+            // _pairing_check_needed): run it here, on this card, and carry on.
+            // Asked once per press: a second refusal after a check is shown
+            // as it is, never looped.
+            if (e.stepUp && !afterCheck && !replaces) {
+                showPairingCheck(e, { pairFrom: pairFrom, replaces: replaces });
+                return;
+            }
+            // From the first card, a check is a button beside its field, so
+            // the line it still shows (and its window) stays in view whether
+            // the check is made, refused or left. Only a passkey check fits
+            // there: that card exists because one passed on this address.
+            const checkEl = replaces ? $('pair-from-check') : null;
+            if (checkEl && e.stepUp === 'passkey' && !afterCheck) {
+                cardCheckAsk = { pairFrom: pairFrom, replaces: replaces };
+                checkEl.hidden = false;
+            }
             if (replaces) {
                 if (errEl) { errEl.classList.add('error'); errEl.textContent = e.message; }
                 if (goEl) goEl.disabled = false;
@@ -4764,7 +4966,8 @@
                     '<p>Give that machine\'s public address, as a site that shows your IP address reports it on that machine. The window then opens to it instead, with a new line to paste there. The line above stops working, and this uses one more of the hour\'s pairing openings.</p>' +
                     '<input id="pair-from-addr" class="cseries-input" autocomplete="off" spellcheck="false" placeholder="its public address, like 203.0.113.7"> ' +
                     '<button id="pair-from-go" class="cseries-btn">Open the window to this address</button> ' +
-                    '<span id="pair-from-error" class="net-pair-error net-inline-status" role="alert"></span></details>', false, true]);
+                    '<span id="pair-from-error" class="net-pair-error net-inline-status" role="alert"></span> ' +
+                    '<button id="pair-from-check" class="cseries-btn" hidden>Confirm with your passkey</button></details>', false, true]);
             }
             rows.push(['step by step', '<details class="net-pair-steps"><summary>Do it step by step</summary>' +
                 steps.map(([label, val, mono]) =>
@@ -4777,6 +4980,9 @@
             if (win && win.address) {
                 startPairCountdown(win.expires_in_s || 900);
                 const go = $('pair-from-go');
+                cardCheckAsk = null;
+                const chk = $('pair-from-check');
+                if (chk) chk.addEventListener('click', () => runCardCheck(chk));
                 if (go) go.addEventListener('click', () => {
                     const addr = ($('pair-from-addr') || {}).value || '';
                     if (addr.trim() && !go.disabled) setupBastion({ pairFrom: addr, replaces: res.token || '' });

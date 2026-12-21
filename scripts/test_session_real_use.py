@@ -30,7 +30,9 @@ checks what they send:
      message that is not the desktop's does not bring it back.
 
 Fail-before: APP_ROOT=<a tree without the change> python3 <this file> fails
-every U and S check.
+every U and S check. The U checks also read each renewal the way the Host
+does (server/middleware/owner_session.real_use): the desktop's reports count
+as use, and nothing else that reached a renewal does.
 
 Needs Playwright + Chromium and free local ports — no pod, no DB. Run:
 
@@ -239,7 +241,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 REPORTS.append(u.query)
             return self._send(204, extra=(("Access-Control-Allow-Origin", "*"),))
         with LOCK:
-            LOG.append((origin, u.path, u.query, self.headers.get("Sec-Fetch-Site"), time.time()))
+            LOG.append((origin, u.path, u.query, self.headers.get("Sec-Fetch-Site"), time.time(),
+                        self.command, self.headers.get("Host"), self.headers.get("Origin")))
         if u.path == "/__host/renew":
             return self._send(204 if STATE["alive"] else 401)
         if u.path == "/__host/session":
@@ -418,6 +421,23 @@ with sync_playwright() as pw:
              lambda: page.mouse.click(iso_box["x"] + 20, iso_box["y"] + 8))
     act_then("typing in the isolated app frame, seen by the desktop", lambda: page.keyboard.type("hi"))
     check("U the isolated app itself never sends use", not uses(LOG, APP), str(uses(LOG, APP)[:2]))
+    # The Host's own reading of these requests (owner_session.real_use): every
+    # report the desktop sent restarts the session's idle hour, and nothing
+    # else that reached a renewal does.
+    sys.path.insert(0, str(ROOT))
+    from server.middleware.owner_session import real_use
+
+    def counts(x):
+        headers = [(b"host", x[6].encode())] + [(k, v.encode()) for k, v in
+                                                ((b"sec-fetch-site", x[3]), (b"origin", x[7])) if v]
+        return real_use({"type": "http", "method": x[5], "path": x[1], "query_string": x[2].encode(),
+                         "headers": headers})
+    renews = [x for x in LOG if x[1] == "/__host/renew"]
+    check("U the Host counts every report the desktop sent as use",
+          bool(uses(LOG)) and all(counts(x) for x in uses(LOG)), str([x[3] for x in uses(LOG)][:3]))
+    check("U ... and no renewal that only asks, from the desktop or the isolated app",
+          bool(plain_renews(LOG)) and not any(counts(x) for x in renews if x not in uses(LOG)),
+          str([x[:4] for x in renews if x not in uses(LOG) and counts(x)][:3]))
 
     # One report per interval for the BROWSER: a second desktop tab of the same
     # Host shares the limit (input is real input there too: CDP to that tab).

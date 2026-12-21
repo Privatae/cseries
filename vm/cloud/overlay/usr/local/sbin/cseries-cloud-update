@@ -9,6 +9,9 @@
    release).
 2. Verifies the signature for kind cseries-cloud against the pinned release
    keys, and refuses a version that is not newer than the one installed.
+   For the version installed it only makes sure the local runtime's image
+   table is the one that release pins (repair_runtime): a box bootstrapped
+   without it gets it there, with no restart.
 3. Downloads the overlay the manifest names, checks its sha256 and unpacks
    it beside the previous one. Then the release's own updater, in that
    unpacked tree, takes over (hand_over: the same process, the same
@@ -85,6 +88,10 @@ def _systemctl(*args):
     return cc.run(["systemctl", *args])
 
 
+def _system_cmd(argv):
+    return cc.run(argv, timeout=300)
+
+
 def _package_cmd(argv, check=True):
     """dpkg-query / apt-get / the release's bootstrap.sh, non-interactive."""
     env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
@@ -95,9 +102,10 @@ class Updater:
     def __init__(self, paths, cfg, keys=cc.RELEASE_KEYS, fetch=cc.fetch,
                  fetch_to_file=cc.fetch_to_file, guest=GUEST, systemctl=_systemctl,
                  health_timeout=300, health_every=3.0, bastion_wait=10.0, now=time.time,
-                 gids=None, hand_over=None, package_cmd=_package_cmd):
+                 gids=None, hand_over=None, package_cmd=_package_cmd, system_cmd=_system_cmd):
         self.paths = paths
         self.package_cmd = package_cmd
+        self.system_cmd = system_cmd
         self.cfg = cfg
         self.keys = tuple(keys)
         self.fetch = fetch
@@ -302,8 +310,19 @@ class Updater:
         return done
 
     def reload_for(self, changed):
-        """Reload what reads the files in changed."""
+        """Reload what reads the files in changed. What bootstrap applies
+        once (tmpfiles, sysctl, journald's settings) is applied here when a
+        release changes it, so an updated box matches a fresh one without
+        waiting for its next boot."""
         self.systemctl("daemon-reload")
+        tmpfiles = sorted(self.paths.p(c) for c in changed
+                          if c.startswith("etc/tmpfiles.d/") and c.endswith(".conf"))
+        if tmpfiles:
+            self.apply_now(["systemd-tmpfiles", "--create", *tmpfiles])
+        if any(c.startswith("etc/sysctl.d/") for c in changed):
+            self.apply_now(["sysctl", "--system"])
+        if any(c.startswith("etc/systemd/journald.conf.d/") for c in changed):
+            self.systemctl("restart", "systemd-journald.service")
         if any(c.startswith("etc/cseries-cloud/nftables/") or c.endswith("cseries-firewall")
                for c in changed):
             self.systemctl("reload", "cseries-firewall.service")
@@ -349,6 +368,40 @@ class Updater:
             raise cc.CloudError(f"the Host was not ready by its deep health check within "
                                 f"{self.health_timeout} seconds on {host_ref}")
 
+    def apply_now(self, argv):
+        """A setting the next boot applies anyway, applied now. Its failure
+        is logged, never a reason to roll a release back: bootstrap applied
+        the same files once, and the boot applies them again."""
+        try:
+            self.system_cmd(argv)
+        except (cc.CloudError, OSError, subprocess.SubprocessError) as e:
+            log(f"{argv[0]}: {e}")
+
+    def repair_runtime(self, manifest):
+        """For the release already installed: when the local runtime's image
+        table is not the one the signed manifest pins (a box bootstrapped
+        without it has none, and its runtime then starts no app container and
+        builds no coding engine), hand cseries-guest configure the manifest's
+        runtime lines with the Host's images as they are. Only the table
+        changes; the runtime reads it at each request, so nothing restarts.
+        Returns what happened, for update.json: None when the table already
+        matches or the manifest has no runtime section."""
+        want = cc.runtime_lines(manifest)
+        if not want or cc.runtime_lines_installed(self.paths) == want:
+            return None
+        host, pg = self.current_images()
+        if not host or not pg:
+            return {"repaired": False, "error": "no Host images are configured on this box"}
+        release = self.current_release() or manifest["version"]
+        log("the local runtime's image table is not the installed release's; writing it")
+        try:
+            self.guest("configure", input=f"host={host}\npostgres={pg}\nrelease={release}\n{want}")
+        except (cc.CloudError, OSError, subprocess.SubprocessError) as e:
+            log(f"the runtime's image table could not be written: {e}")
+            return {"repaired": False, "error": str(e)}
+        ok = cc.runtime_lines_installed(self.paths) == want
+        return {"repaired": ok, "error": None if ok else "configure left another image table"}
+
     # ── the update ──────────────────────────────────────────────────────────
 
     def run(self, release_base=None):
@@ -365,7 +418,8 @@ class Updater:
         new = manifest["version"]
         if cc.parse_version(new) == cc.parse_version(installed):
             log(f"{installed} is current")
-            return self.record(result="current", error=None, offered=new)
+            return self.record(result="current", error=None, offered=new,
+                               runtime=self.repair_runtime(manifest))
         if cc.parse_version(new) < cc.parse_version(installed):
             err = f"the release offered is {new}, older than the installed {installed}; not taken"
             log(err)

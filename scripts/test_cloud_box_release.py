@@ -583,6 +583,77 @@ with tempfile.TemporaryDirectory() as tmp:
           "a rollback on a box that had a door puts its door files back as they were, its units left running",
           (st, after))
 
+# A box whose release is current but whose runtime image table is not the
+# one that release pins (a box bootstrapped without it has none, and every
+# coding run on it fails at once) gets the table at its next update run:
+# configure with the Host's images as they are and the manifest's runtime
+# lines, nothing restarted. A table that matches is left alone.
+with tempfile.TemporaryDirectory() as tmp:
+    box = Box(tmp, installed="0.8.0")
+    RT = {"python": {"ref": "ghcr.io/privatae/cseries-app-runtime-python", "digest": "sha256:" + "7" * 64},
+          "harness_src": {"url": "https://example.test/cseries-harness-src-0.8.0.tar.gz", "sha256": "8" * 64}}
+    m = box.offer("0.8.0")
+    m["runtime"] = RT
+    box.publish(m)
+    images_before = os.path.exists(box.paths.runtime_images())
+    st = box.u.run()
+    table = cc.read_json(box.paths.runtime_images(), None) or {}
+    clog = open(os.path.join(tmp, "configure.log")).read().split("--\n")
+    glog = open(os.path.join(tmp, "guest.log")).read().split()
+    check(not images_before and st["result"] == "current" and (st.get("runtime") or {}).get("repaired") is True
+          and table.get("harness_src", {}).get("sha256") == "8" * 64
+          and "host=localhost/cseries@" + D in clog[-2] and "release=0.8.0" in clog[-2]
+          and glog[-1] == "configure" and "restart" not in glog,
+          "a current box without its runtime image table gets it from the installed release's manifest, "
+          "with nothing restarted", (st, table, clog[-2:], glog))
+    n = len(open(os.path.join(tmp, "configure.log")).read().split("--\n"))
+    st = box.u.run()
+    check(st["result"] == "current" and st.get("runtime") is None and
+          len(open(os.path.join(tmp, "configure.log")).read().split("--\n")) == n,
+          "a table that already matches the release is left alone", st)
+with tempfile.TemporaryDirectory() as tmp:
+    box = Box(tmp, installed="0.8.1")
+    box.publish(box.offer("0.8.1"))
+    st = box.u.run()
+    # The one configure in the log is the Box's own, bootstrap's stand-in.
+    check(st["result"] == "current" and st.get("runtime") is None and
+          len(open(os.path.join(tmp, "configure.log")).read().split("--\n")) == 2,
+          "a release without a runtime section asks configure nothing", st)
+
+# What bootstrap applies once (tmpfiles, sysctl, journald's settings), the
+# updater applies when a release changes it, so an updated box matches a
+# fresh one before its next boot; a failure there is logged, never a rollback.
+with tempfile.TemporaryDirectory() as tmp:
+    box = Box(tmp)
+    ran = []
+    box.u.system_cmd = ran.append
+    overlay_files = sorted(os.path.relpath(os.path.join(d, f), OVERLAY)
+                           for d, _, fs in os.walk(OVERLAY) for f in fs)
+    applied = [f for f in overlay_files if f.startswith(("etc/tmpfiles.d/", "etc/sysctl.d/",
+                                                         "etc/systemd/journald.conf.d/"))]
+    box.u.reload_for(applied + ["etc/tmpfiles.d/privatae-host.conf", "etc/demo.conf"])
+    tmpf = [a for a in ran if a[0] == "systemd-tmpfiles"]
+    check(applied and tmpf and tmpf[0][1] == "--create" and
+          sorted(tmpf[0][2:]) == sorted(box.paths.p(f) for f in applied + ["etc/tmpfiles.d/privatae-host.conf"]
+                                        if f.startswith("etc/tmpfiles.d/"))
+          and ["sysctl", "--system"] in ran and ("restart", "systemd-journald.service") in box.calls,
+          "a release that changes tmpfiles, sysctl or journald settings has them applied at once",
+          (ran, box.calls[-3:]))
+    ran.clear()
+    calls = len(box.calls)
+    box.u.reload_for(["etc/demo.conf"])
+    check(ran == [] and ("restart", "systemd-journald.service") not in box.calls[calls:],
+          "a release that changes none of them applies nothing", ran)
+
+    def failing(argv):
+        raise cc.CloudError(f"{argv[0]} exited 1")
+    box.u.system_cmd = failing
+    try:
+        box.u.reload_for(["etc/sysctl.d/90-cseries-cloud.conf"])
+        check(True, "a sysctl that fails is logged and the update goes on")
+    except cc.CloudError:
+        check(False, "a sysctl that fails is logged and the update goes on")
+
 # The Host's memory ceiling for the box's memory now goes to configure on
 # every update (a resized box gets its new size's), and on a rollback too.
 with tempfile.TemporaryDirectory() as tmp:

@@ -17,6 +17,10 @@ Licence choices for components offered under more than one licence:
   - libidn2 (statically linked in the curl_cffi wheel): used under
     LGPL-3.0-or-later. Its build inputs are public: curl_cffi 0.16.1 and
     curl-impersonate 2.1.1 publish the exact sources and build scripts.
+  - r-efi (Rust crate compiled into the jiter, pydantic_core and
+    tree-sitter-language-pack wheels): used under MIT.
+  - self_cell (Rust crate compiled into the cryptography wheel): used under
+    Apache-2.0.
 
 Trademarks: the logos of other companies and products shipped in this
 repository (for example under dashboard/base/assets/harness/ and
@@ -35,11 +39,30 @@ https://snapshot.debian.org and PostgreSQL packages from
 https://apt-archive.postgresql.org, at the versions recorded in each
 image's dpkg database.
 
+Source for libiconv 1.18, statically linked into the lxml 6.2.1 wheel in the
+kernel image under the GNU Lesser General Public License, version 2.1 or (at
+your option) any later version (the library's own terms; the GPL-licensed
+iconv program is not in the wheel): https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz
+(sha256 3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8); the
+licence text is third_party/licenses/libiconv-1.18.COPYING.LIB. A recipient can
+replace it: the lxml 6.2.1 sdist (https://pypi.org/project/lxml/6.2.1/) carries
+buildlibxml.py and pyproject.toml, which build the wheel's libxml2, libxslt,
+zlib and libiconv from source, and lxml can be rebuilt from it against another
+libiconv.
+
 Source for the MPL-2.0 Rust crates compiled into pytakumi 0.1.5, the kernel
 image's picture renderer (cssparser 0.37.0, cssparser-macros 0.7.0,
 dtoa-short 0.3.5 and selectors 0.40.0, used under the Mozilla Public License
 2.0): each is at https://static.crates.io/crates/<name>/<name>-<version>.crate,
 and the licence text is in third_party/licenses/pytakumi-0.1.5-crates.txt.
+
+Source for the MPL-2.0 Rust crates compiled into two more wheels in the kernel
+image, used under the Mozilla Public License 2.0: option-ext 0.2.0 in
+tree-sitter-language-pack 1.29.0, and colored 3.1.1 and option-ext 0.2.0 in
+hf-xet 1.8.2. Each is at
+https://static.crates.io/crates/<name>/<name>-<version>.crate, and the licence
+text is in third_party/licenses/tree-sitter-language-pack-1.29.0-crates.txt and
+third_party/licenses/hf-xet-1.8.2-crates.txt.
 
 ------------------------------------------------------------------------
 Required credits

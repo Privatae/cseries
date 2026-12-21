@@ -1,0 +1,6 @@
+# The Circles card gate waits on what the page does with one budget (WAIT_MS,
+# 30 s): a numeric timeout=/secs= is left only where the check's claim is a
+# time and a `# window:` comment on the line says so. The gate failed a
+# different 3-20 s wait on each run in the pool of browser gates. Reads the
+# file; the browser run itself is scripts/test_circles_cards.py.
+test_circles_cards_waits.py

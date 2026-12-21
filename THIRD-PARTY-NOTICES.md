@@ -489,27 +489,27 @@ Counts by licence: MIT 365, ISC 37, Apache-2.0 17, BSD-3-Clause 6, (MPL-2.0 OR A
 - botocore 1.40.76: Apache-2.0
 - cbor2 6.1.5: MIT; text: cbor2-6.1.5.LICENSE
 - certifi 2026.10.19: MPL-2.0
-- cffi 2.1.1: MIT-0
+- cffi 2.1.1: MIT-0; the wheel's native module statically links libffi 3.4.6 (MIT; the version is from the release's build step, which compiles libffi 3.4.6 from source and renames ffi_call, a rename both architectures' modules carry, and the module stores no version string); text: libffi-3.4.6.LICENSE
 - charset-normalizer 3.5.3: MIT
 - claude-agent-sdk 0.2.163: MIT. The `claude` program bundled inside it is Anthropic's, under Anthropic's own terms (https://www.anthropic.com/legal/commercial-terms)
 - click 8.5.1: BSD-3-Clause
 - courlan 1.5.0: Apache-2.0
 - CPython 3.14.8: PSF-2.0 (plus the historical/bundled licences in the same file)
-- cryptography 50.0.2: Apache-2.0 OR BSD-3-Clause
+- cryptography 50.0.2: Apache-2.0 OR BSD-3-Clause; the wheel's native module also compiles in 25 crates.io crates, all permissive, listed in the wheel's own SBOM (cryptography-50.0.2.dist-info/sboms/) (self_cell 1.3.0, offered under Apache-2.0 or GPL-2.0-only, is used under Apache-2.0; NOTICE), and statically links OpenSSL 4.0.3 (Apache-2.0; named in the wheel's dist-info/sboms/sbom.json and by the module's own version string "OpenSSL 4.0.3 29 Sep 2026"); texts: cryptography-50.0.2-crates.txt, openssl-4.0.3.LICENSE
 - curl_cffi 0.16.1: MIT (wrapper); statically links curl-impersonate 2.1.1 (MIT), libcurl 8.21.0 (curl), BoringSSL (Apache-2.0), brotli 1.2.0 (MIT), nghttp2 1.63.0, ngtcp2 1.20.0, nghttp3 1.15.0 (MIT), zlib 1.3.1 (Zlib), zstd 1.5.7 (BSD-3-Clause), libidn2 2.3.7 (LGPL-3.0-or-later; see NOTICE); texts in third_party/licenses
 - dateparser 1.5.1: BSD-3-Clause
 - distro 1.9.0: Apache-2.0
 - fastapi 0.133.0: MIT
-- fastuuid 0.14.0: BSD-3-Clause
+- fastuuid 0.14.0: BSD-3-Clause; the wheel's native module also compiles in 34 crates.io crates, all permissive, read from the Cargo.lock in the sdist (the wheel has no SBOM); texts: fastuuid-0.14.0-crates.txt
 - filelock 4.4.2: MIT
 - frozenlist 1.8.0: Apache-2.0
 - fsspec 2026.9.0: BSD-3-Clause
 - h11 0.16.0: MIT
-- hf-xet 1.8.2: Apache-2.0
+- hf-xet 1.8.2: Apache-2.0; the wheel's native module also compiles in 209 crates.io crates, listed in the wheel's own SBOM (hf_xet-1.8.2.dist-info/sboms/), all permissive except colored 3.1.1 and option-ext 0.2.0 (MPL-2.0; where their source is: NOTICE); texts: hf-xet-1.8.2-crates.txt
 - htmldate 1.11.0: Apache-2.0
 - httpcore 1.0.9: BSD-3-Clause
 - httpcore2 2.18.1: BSD-3-Clause
-- httptools 0.9.0: MIT
+- httptools 0.9.0: MIT; its parser module compiles in llhttp 9.4.3 (MIT) and its URL parser module http-parser 2.9.4 (MIT), both vendored in the sdist (the versions are from the vendored headers; neither module stores a version string); texts: llhttp-9.4.3.LICENSE, http-parser-2.9.4.LICENSE-MIT
 - httpx 0.29.0: BSD-3-Clause
 - httpx2 2.18.1: BSD-3-Clause
 - huggingface_hub 2.7.0: Apache-2.0
@@ -517,13 +517,13 @@ Counts by licence: MIT 365, ISC 37, Apache-2.0 17, BSD-3-Clause 6, (MPL-2.0 OR A
 - importlib_metadata 8.9.0: Apache-2.0
 - Inter font (InterVariable.ttf from the official release, the picture renderer's font) 4.1 / font revision 4.001: OFL-1.1; text: inter-4.1.LICENSE.txt
 - Jinja2 3.1.6: BSD-3-Clause
-- jiter 0.19.0: MIT
+- jiter 0.19.0: MIT; the wheel's native module also compiles in 33 crates.io crates, all permissive, listed in the wheel's own SBOM (jiter-0.19.0.dist-info/sboms/) (r-efi 5.3.0 is used under MIT; NOTICE); texts: jiter-0.19.0-crates.txt
 - jmespath 1.1.0: MIT
 - jsonschema 4.26.0: MIT
 - jsonschema-specifications 2025.9.1: MIT
 - jusText 5.1.0: BSD-2-Clause
 - litellm 1.97.0: MIT (enterprise/ carve-out not present in wheel)
-- lxml 6.2.1: BSD-3-Clause
+- lxml 6.2.1: BSD-3-Clause; the wheel statically links libxml2 2.14.6, libxslt 1.1.43 with libexslt (all MIT), zlib 1.4 (Zlib) and libiconv 1.18 (LGPL-2.1-or-later; where its source is: NOTICE), the same list as the wheel's own LICENSES.txt, at the versions the module's strings give; texts: libxml2-2.14.6.Copyright, libxslt-1.1.43.Copyright, zlib-1.4.LICENSE, libiconv-1.18.COPYING.LIB
 - MarkupSafe 3.0.4: BSD-3-Clause
 - mcp 2.3.0: MIT
 - mcp-types 2.3.0: MIT
@@ -540,9 +540,9 @@ Counts by licence: MIT 365, ISC 37, Apache-2.0 17, BSD-3-Clause 6, (MPL-2.0 OR A
 - pycparser 3.12: BSD-3-Clause
 - pydantic 2.14.4: MIT
 - pydantic-settings 2.16.4: MIT
-- pydantic_core 2.50.5: MIT
+- pydantic_core 2.50.5: MIT; the wheel's native module also compiles in 97 crates.io crates, all permissive, listed in the wheel's own SBOM (pydantic_core-2.50.5.dist-info/sboms/) (r-efi 5.2.0 is used under MIT; NOTICE); texts: pydantic-core-2.50.5-crates.txt
 - PyJWT 2.15.1: MIT
-- PyNaCl 1.5.0: Apache-2.0
+- PyNaCl 1.5.0: Apache-2.0; the wheel statically links libsodium 1.0.18 (ISC; its scrypt code is BSD-2-Clause and its Argon2 and BLAKE2 code CC0 1.0), built from the tree bundled in the sdist (the module stores no version string); text: libsodium-1.0.18.LICENSE
 - pyOpenSSL 26.4.0: Apache-2.0; text: pyOpenSSL-26.4.0.LICENSE (no NOTICE file in the wheel or at the upstream tag)
 - pytakumi 0.1.5: MIT OR Apache-2.0 (an unofficial Python binding of Takumi). Its native module compiles in Takumi 2.14.0 (MIT OR Apache-2.0) and the 165 crates.io crates its own SBOM lists (pytakumi-0.1.5.dist-info/sboms/), all permissive except cssparser 0.37.0, cssparser-macros 0.7.0, dtoa-short 0.3.5 and selectors 0.40.0 (MPL-2.0; where their source is: NOTICE), and it embeds the Geist font 1.500 (Latin subset, OFL-1.1); texts: pytakumi-0.1.5.LICENSE-MIT, pytakumi-0.1.5.LICENSE-APACHE, takumi-2.14.0.LICENSE-MIT, takumi-2.14.0.LICENSE-APACHE, pytakumi-0.1.5-crates.txt, geist-1.5.0.OFL.txt
 - python-dateutil 2.9.0.post0: Apache-2.0 AND BSD-3-Clause
@@ -553,27 +553,27 @@ Counts by licence: MIT 365, ISC 37, Apache-2.0 17, BSD-3-Clause 6, (MPL-2.0 OR A
 - referencing 0.37.0: MIT
 - regex 2026.12.10: Apache-2.0 AND CNRI-Python
 - requests 2.34.2: Apache-2.0
-- rpds-py 2026.9.1: MIT
+- rpds-py 2026.9.1: MIT; the wheel's native module also compiles in 15 crates.io crates, all permissive, listed in the wheel's own SBOM (rpds_py-2026.9.1.dist-info/sboms/); texts: rpds-py-2026.9.1-crates.txt
 - s3transfer 0.14.0: Apache-2.0
 - six 1.17.0: MIT
 - sniffio 1.3.1: MIT OR Apache-2.0
 - sse-starlette 3.7.1: BSD-3-Clause
 - starlette 1.3.1: BSD-3-Clause
-- tiktoken 0.14.0: MIT
+- tiktoken 0.14.0: MIT; the wheel's native module also compiles in 21 crates.io crates, all permissive, worked out from Cargo.toml because neither the sdist nor the repository has a Cargo.lock and the wheel has no SBOM (the module names 11 of the versions; the other 10 are not recorded in the wheel, see the file); texts: tiktoken-0.14.0-crates.txt
 - tokenizers 0.23.3: Apache-2.0; the wheel statically links 127 Rust crates, all permissive, listed in the wheel's own SBOM (tokenizers-0.23.3.dist-info/sboms/); the 19 whose own notice applies are in third_party/licenses/tokenizers-0.23.3-crates/
 - tqdm 4.70.1: MPL-2.0 AND MIT
 - trafilatura 2.2.0: Apache-2.0
 - tree-sitter 0.27.0: MIT
 - tree-sitter grammars (go, javascript, python, rust, sql, tsx, typescript) from tree-sitter-language-pack 1.29.0, in /usr/local/share/tree-sitter-language-pack/tree-sitter-language-pack/v1.29.0/libs/ (libtree_sitter_go.so, libtree_sitter_javascript_orchard.so, libtree_sitter_python_orchard.so, libtree_sitter_rust_orchard.so, libtree_sitter_sql.so, libtree_sitter_tsx.so, libtree_sitter_typescript.so): MIT; texts: third_party/licenses/tree-sitter-grammars/
-- tree-sitter-language-pack 1.29.0: MIT
+- tree-sitter-language-pack 1.29.0: MIT; the wheel's native module (_native.abi3.so) also compiles in the 165 crates.io crates its own SBOM lists (tree_sitter_language_pack-1.29.0.dist-info/sboms/), all permissive except option-ext 0.2.0 (MPL-2.0; where its source is: NOTICE) (r-efi 6.0.0 is used under MIT; NOTICE); texts: tree-sitter-language-pack-1.29.0-crates.txt
 - truststore 0.10.5: MIT
 - typing-inspection 0.4.5: MIT
 - typing_extensions 4.16.0: PSF-2.0
 - tzlocal 5.4.5: MIT
 - urllib3 2.8.0: MIT
 - uvicorn 0.34.0: BSD-3-Clause
-- uvloop 0.24.0: MIT OR Apache-2.0
-- watchfiles 1.3.0: MIT
+- uvloop 0.24.0: MIT OR Apache-2.0; the wheel statically links libuv 1.53.0 (MIT, with the BSD-2-Clause tree.h and the ISC inet code its LICENSE-extra names); text: libuv-1.53.0.LICENSE
+- watchfiles 1.3.0: MIT; the wheel's native module also compiles in 24 crates.io crates, all permissive, listed in the wheel's own SBOM (watchfiles-1.3.0.dist-info/sboms/); texts: watchfiles-1.3.0-crates.txt
 - webauthn 3.0.1: BSD-3-Clause; text: webauthn-3.0.1.LICENSE
 - websockets 16.0: BSD-3-Clause
 - yarl 1.25.1: Apache-2.0

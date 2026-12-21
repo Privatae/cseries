@@ -105,13 +105,18 @@ check(not re.search(r"<script(?![^>]*\ssrc=)[^>]*>", html), "no inline <script> 
 check("<style" not in html and not re.search(r"\sstyle=", html), "no inline style in the page")
 check(not re.search(r"\son[a-z]+=", html, re.I), "no event-handler attribute in the page")
 srcs = re.findall(r'<script src="([^"]+)"', html) + re.findall(r'<link rel="stylesheet" href="([^"]+)"', html)
-check(sorted(srcs) == sorted(["/qrcode.js", "/derive.js", "/unlock.js", "/unlock.css"]),
-      "its scripts and stylesheet are its own files", srcs)
-check(all(os.path.exists(os.path.join(PAGE, s.lstrip("/"))) for s in srcs if s != "/qrcode.js"),
-      "each one ships with the page (qrcode.js comes from the dashboard's copy, build-overlay.sh)")
+check(sorted(srcs) == sorted(["/qrcode.js", "/derive.js", "/unlock.js", "/first-run.css", "/unlock.css"]),
+      "its scripts and stylesheets are its own files", srcs)
+FROM_DASHBOARD = {"/qrcode.js": "dashboard/base/js/qrcode.js", "/first-run.css": "dashboard/base/css/first-run.css"}
+check(all(os.path.exists(os.path.join(PAGE, s.lstrip("/"))) for s in srcs if s not in FROM_DASHBOARD)
+      and all(os.path.exists(os.path.join(ROOT, p)) for p in FROM_DASHBOARD.values()),
+      "each one ships with the page (qrcode.js and first-run.css come from the dashboard's copies, build-overlay.sh)")
 with open(os.path.join(ROOT, "vm/cloud/build-overlay.sh"), encoding="utf-8") as f:
-    check('root/usr/share/cseries-cloud/unlock/qrcode.js", os.path.join(repo, "dashboard/base/js/qrcode.js")'
-          in f.read(), "build-overlay.sh puts the vendored QR library beside the page")
+    overlay = f.read()
+check('root/usr/share/cseries-cloud/unlock/qrcode.js", os.path.join(repo, "dashboard/base/js/qrcode.js")'
+      in overlay, "build-overlay.sh puts the vendored QR library beside the page")
+check('root/usr/share/cseries-cloud/unlock/first-run.css", os.path.join(repo, "dashboard/base/css/first-run.css")'
+      in overlay, "build-overlay.sh puts the set-up pages' stylesheet beside the page")
 
 # 3. the elements
 ids = set(re.findall(r'\sid="([^"]+)"', html))

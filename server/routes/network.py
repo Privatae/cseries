@@ -595,6 +595,64 @@ def _opens_pairing_window() -> bool:
     return bool(local_bastion.standalone() and door_helper.helper_path())
 
 
+# The header a pairing refusal carries so the Network app's card can run the
+# check itself, in place, on this desktop (a passkey tap is the person's act,
+# and an approval is a tap where the person is, never "go to another page"):
+# "passkey" = confirm with this Host's passkey; "add-passkey" =
+# this Host has no passkey of its own yet, so one is added first. The rule is
+# unchanged: only a check with this Host's own passkey in the last five minutes
+# opens the port. A sign-in on a cloud machine's unlock page does not count: it
+# takes the machine's passkey OR its recovery key (owner_login.box_sign_in),
+# and pairing has never accepted a typed secret in place of a tap.
+PAIRING_CHECK_HEADER = "X-Cseries-Step-Up"
+
+
+async def _pairing_check_needed(token: Optional[str]) -> HTTPException:
+    """The refusal for a pairing without a fresh check, saying what to do on
+    this Host as it is: confirm with its passkey, or add its first one."""
+    from server import owner_login, owner_passkeys
+    from server.home_origin import HOME
+    # Each choice is offered only where its own path would take it: a check
+    # (owner_passkeys.step_up_options) asks only this address's passkeys, a
+    # passkey's relying party being the address it was made on; adding one
+    # from a fresh sign-in (owner_passkeys._may_add) only while the Host has
+    # none at all, on any address.
+    here = anywhere = 1
+    pool = owner_login._pool()
+    if pool is not None:
+        try:
+            anywhere = await owner_passkeys.passkey_count(pool)
+            here = await owner_passkeys.passkey_count(pool, HOME)
+        except Exception:  # noqa: BLE001 — an unread count keeps the plain confirm wording
+            here = anywhere = 1
+            logger.warning("pairing: could not count this Host's passkeys", exc_info=True)
+    page = f"{HOME.origin}/passkey"
+    if not token:
+        return HTTPException(403, f"Pairing a machine needs you signed in, then a check with your "
+                                  f"passkey ({page}).")
+    if anywhere > 0 and here == 0:
+        # Its passkeys were all made on the remote address and answer only
+        # there; adding one here asks a check with a passkey or a recovery
+        # code first. Neither can happen on the card, so no check is named.
+        return HTTPException(
+            403, f"Pairing a machine needs a check with a passkey made on this address, {HOME.origin}. "
+                 "This Host's passkeys were all made on its remote address, and a passkey works only "
+                 f"on the address it was made on. Sign in at {HOME.origin}/login with one of your "
+                 f"recovery codes, add a passkey for this address on {page}, then set up the bastion "
+                 "again.")
+    if here > 0:
+        return HTTPException(
+            403, "Pairing a machine needs a check with this Host's passkey in the last five minutes. "
+                 f"Confirm with your passkey here (or on {page}), and the setup continues.",
+            headers={PAIRING_CHECK_HEADER: "passkey"})
+    return HTTPException(
+        403, "Pairing a machine needs this Host's own passkey, and this Host has none yet. The passkey "
+             "you use on the machine's unlock page belongs to the machine, not to this Host. Add this "
+             f"Host's passkey here (or on {page}), confirm with it, and the setup continues. Once it "
+             "is added, every other browser signed in to this Host is signed out.",
+        headers={PAIRING_CHECK_HEADER: "add-passkey"})
+
+
 async def _open_pairing_window(request: Request, pair_from=None) -> dict:
     """Open the enroll port for the pairing window, after the owner's passkey
     check in the last five minutes. It opens to the requester, the socket peer
@@ -618,9 +676,7 @@ async def _open_pairing_window(request: Request, pair_from=None) -> dict:
                                  f"{HOME.origin}.")
     _email, token = await live_session(request.scope)
     if not owner_passkeys.fresh_step_up(token):
-        raise HTTPException(403, "Pairing a machine needs your passkey in the last five minutes: "
-                                 f"open {HOME.origin}/passkey, confirm there with your passkey, then "
-                                 "set up the bastion again.")
+        raise await _pairing_check_needed(token)
     if pair_from not in (None, ""):
         if not isinstance(pair_from, str) or len(pair_from) > 64:
             raise HTTPException(400, "pair_from must be one IP address.")

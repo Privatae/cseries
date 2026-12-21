@@ -730,6 +730,80 @@ with tempfile.TemporaryDirectory() as stage:
     check("1.2.4" in (staged_refusal(version="1.2.4") or ""),
           "a staged manifest of another version than the overlay is refused")
 
+# ── the provisioner's way: bootstrap.sh run from the overlay it unpacked,
+# the Host's images named in bootstrap.json, no manifest staged beside it.
+# The runtime's images and the engines' sources are in the signed manifest
+# alone, so bootstrap fetches it from the release location; without that the
+# box came up with no image table, and every coding run failed at once.
+
+PROV_IMAGES = {"host": {"ref": "ghcr.io/privatae/cseries", "digest": D},
+               "postgres": {"ref": "ghcr.io/privatae/cseries-postgres", "digest": D}}
+PROV_CFG = {"image_archive": None, "images": PROV_IMAGES, "release_base": "https://example.test/rel"}
+PROV_RT = {"python": {"ref": "ghcr.io/privatae/cseries-app-runtime-python", "digest": D},
+           "harness_src": {"url": "https://example.test/cseries-harness-src-1.2.3.tar.gz", "sha256": "c" * 64}}
+
+
+def served_release(version="1.2.3", runtime=PROV_RT, signer=key):
+    """A fetch_signed for bootstrap's release_manifest that serves one signed
+    manifest at https://example.test/rel and verifies it with the test key,
+    and the list of URLs it was asked for."""
+    m = {"version": version,
+         "images": {"host": {"ref": "ghcr.io/privatae/cseries", "digest": D},
+                    "postgres": {"ref": "ghcr.io/privatae/cseries-postgres", "digest": D}},
+         "overlay": {"url": "https://example.test/o.tar.gz", "sha256": "d" * 64},
+         "bastion": {"min_version": "0.53.1"}}
+    if runtime is not None:
+        m["runtime"] = runtime
+    body = json.dumps(m).encode()
+    url = "https://example.test/rel/" + cc.MANIFEST_NAME
+    sig = base64.b64encode(signer.sign(cc.statement(cc.KIND, version, hashlib.sha256(body).hexdigest())))
+    files = {url: body, cc.signature_url(url, body): sig}
+    asked = []
+
+    def fetcher(u, max_bytes):
+        asked.append(u)
+        if u not in files:
+            raise cc.CloudError(f"could not fetch {u}: 404")
+        return files[u]
+    return (lambda u, kind: cc.fetch_signed(u, kind, [pub], fetcher)), asked
+
+
+fetch_rel, asked = served_release()
+try:
+    refs = boot.image_refs(PROV_CFG, None, "1.2.3", fetch_signed=fetch_rel)
+except TypeError as e:
+    refs = ("", "", "", f"image_refs takes no version: {e}")
+check(refs[3] == f"python=ghcr.io/privatae/cseries-app-runtime-python@{D}\n"
+      "harness_src_url=https://example.test/cseries-harness-src-1.2.3.tar.gz\n"
+      f"harness_src_sha256={'c' * 64}\n" and refs[0] == "ghcr.io/privatae/cseries@" + D and
+      asked and asked[0] == "https://example.test/rel/cloud-release.json",
+      "bootstrap.json's images and no staged manifest: the runtime's images and the engines' sources "
+      "come from the signed manifest at the release location", (refs, asked))
+fetch_rel, asked = served_release(version="1.2.4")
+refs = boot.image_refs(PROV_CFG, None, "1.2.3", fetch_signed=fetch_rel)
+check(refs[3] == "" and refs[0] == "ghcr.io/privatae/cseries@" + D,
+      "a newer release at the location is not this overlay's: no runtime lines from it (the update brings them)",
+      refs)
+fetch_rel, asked = served_release(signer=Ed25519PrivateKey.generate())
+try:
+    boot.image_refs(PROV_CFG, None, "1.2.3", fetch_signed=fetch_rel)
+    check(False, "a release manifest that does not verify fails the bootstrap step (it is run again)")
+except cc.CloudError:
+    check(True, "a release manifest that does not verify fails the bootstrap step (it is run again)")
+
+
+def no_fetch(u, kind):
+    raise AssertionError(f"fetched {u}")
+
+
+staged = dict(json.loads(json.dumps({"version": "1.2.3", "images": PROV_IMAGES,
+                                     "overlay": {"url": "https://example.test/o.tar.gz", "sha256": "d" * 64},
+                                     "bastion": {"min_version": "0.53.1"}})), runtime=PROV_RT)
+check(boot.image_refs(PROV_CFG, staged, "1.2.3", fetch_signed=no_fetch)[3].startswith("python="),
+      "a manifest staged beside the overlay is used as it is, with nothing fetched")
+check(re.search(r"image_refs\(cfg, manifest, version\)", open(loader.path).read()) is not None,
+      "run_bootstrap hands image_refs the overlay's version")
+
 # ── 6. the door key ─────────────────────────────────────────────────────────
 
 ME, MYGID = os.getuid(), os.getgid()

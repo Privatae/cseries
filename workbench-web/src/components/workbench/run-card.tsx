@@ -434,7 +434,7 @@ function StepRow({ s, M, now, ui, small, last, engine }: { s: Step; M: RunModel;
       return (
         <div className={grid}>
           <Rail icon={MessageSquareIcon} small={small} tone="say" />
-          <div className="max-w-[72ch] pt-[3px] pb-0.5 text-[13.5px] text-foreground leading-[1.62]">
+          <div className="min-w-0 max-w-[72ch] pt-[3px] pb-0.5 text-[13.5px] text-foreground leading-[1.62] [overflow-wrap:anywhere]">
             <MiniMarkdown caret={M.live && last && s.delta && now - s.t1 < 3} text={s.text} />
           </div>
         </div>
@@ -457,7 +457,7 @@ function StepRow({ s, M, now, ui, small, last, engine }: { s: Step; M: RunModel;
               </div>
             )}
             {has && open && (
-              <div className="my-1 max-h-60 overflow-auto whitespace-pre-wrap rounded-r-lg border-border border-l-2 bg-muted/50 px-3 py-2 text-muted-foreground text-[12.5px] leading-relaxed">
+              <div className="my-1 max-h-60 overflow-auto whitespace-pre-wrap rounded-r-lg [overflow-wrap:anywhere] border-border border-l-2 bg-muted/50 px-3 py-2 text-muted-foreground text-[12.5px] leading-relaxed">
                 {s.text.trim()}
               </div>
             )}
@@ -1158,9 +1158,14 @@ export function RunCard({
           {killNote}
         </div>
       )}
-      <footer className="flex min-h-[42px] items-center gap-2.5 border-border border-t bg-muted/70 py-2 pr-2.5 pl-3.5">
-        <Now engine={engine} M={M} now={now} />
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+      {/* flex-wrap: on a phone the buttons take the footer's width, and the
+          status line goes on a line of its own above them instead of being
+          drawn underneath them. */}
+      <footer className="flex min-h-[42px] flex-wrap items-center gap-x-2.5 gap-y-1.5 border-border border-t bg-muted/70 py-2 pr-2.5 pl-3.5">
+        <div className="flex min-w-[10rem] flex-1">
+          <Now engine={engine} M={M} now={now} />
+        </div>
+        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
           {killButton}
           <button
             className={cn("inline-flex h-7 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[12px] hover:border-muted-foreground/40 hover:bg-secondary/60 hover:text-foreground", raw ? "bg-secondary text-foreground" : "text-muted-foreground")}
